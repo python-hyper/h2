@@ -16,6 +16,8 @@ dev
 
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Ignore leftover frames received after the connection has closed, instead of
+  raising ``ProtocolError``. Further GOAWAY frames are still processed.
 
 4.4.1 (2026-08-03)
 ------------------
