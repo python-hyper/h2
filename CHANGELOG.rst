@@ -35,6 +35,8 @@ dev
 - Pass the negotiated ``max_outbound_frame_size`` to ``Frame.serialize()`` so oversized frames are rejected before queuing.
 - Reserve priority bytes when fragmenting outbound HEADERS frames so the
   payload stays within the negotiated maximum frame size. (#1353)
+- Reserve promised stream ID bytes when fragmenting outbound PUSH_PROMISE
+  frames so the payload stays within the negotiated maximum frame size. (#1338)
 - Invalid ALTSVC frame stream/origin combinations are now ignored in accordance with RFC 7838 section 4.
 - Ignore leftover frames received after the connection has closed, instead of
   raising ``ProtocolError``. Further GOAWAY frames are still processed.
