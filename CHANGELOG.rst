@@ -1,6 +1,21 @@
 Release History
 ===============
 
+dev
+---
+
+**API Changes (Backward Incompatible)**
+
+- Support for Python 3.10 has been removed.
+
+**API Changes (Backward Compatible)**
+
+- Support for Python 3.15 has been added.
+
+**Bugfixes**
+
+- An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
+
 4.4.1 (2026-08-03)
 ------------------
 
