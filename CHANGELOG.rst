@@ -14,7 +14,7 @@ dev
 
 **Bugfixes**
 
--
+- An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 
 4.4.1 (2026-08-03)
 ------------------
