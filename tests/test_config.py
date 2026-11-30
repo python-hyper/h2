@@ -33,6 +33,12 @@ class TestH2Config:
     ]
 
     @pytest.mark.parametrize("option_name", boolean_config_options)
+    def test_boolean_config_options_expose_descriptor_on_class(self, option_name) -> None:
+        """Boolean config options return their descriptor on class access."""
+        descriptor = h2.config.H2Configuration.__dict__[option_name]
+        assert getattr(h2.config.H2Configuration, option_name) is descriptor
+
+    @pytest.mark.parametrize("option_name", boolean_config_options)
     @pytest.mark.parametrize("value", [None, "False", 1])
     def test_boolean_config_options_reject_non_bools_init(
         self, option_name, value,

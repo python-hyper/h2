@@ -20,7 +20,9 @@ class _BooleanConfigOption:
         self.name = name
         self.attr_name = f"_{self.name}"
 
-    def __get__(self, instance: Any, owner: Any) -> bool:
+    def __get__(self, instance: Any, owner: Any) -> bool | _BooleanConfigOption:
+        if instance is None:
+            return self
         return getattr(instance, self.attr_name)  # type: ignore
 
     def __set__(self, instance: Any, value: bool) -> None:
