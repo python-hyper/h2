@@ -2,36 +2,28 @@
 
 from __future__ import annotations
 
-import random
-
 import pytest
 
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import RequestReceived
-from h2.settings import SettingCodes
-
-MAX_FRAME_SIZE = 16384
 
 
 def _new_connection(client_side: bool) -> H2Connection:
     return H2Connection(H2Configuration(client_side=client_side))
 
 
-def _large_headers() -> list[tuple[str, bytes]]:
-    # Deterministic, incompressible payload: well over one frame on its own.
-    payload = random.Random(0).randbytes(50_000)  # noqa: S311 - deterministic, not cryptographic
-    # NUL/LF/CR are illegal in header values; swap them for safe bytes.
-    payload = payload.translate(
-        bytes.maketrans(bytes([0, 10, 13]), bytes([120, 121, 122])),
-    )
-    payload = b"x" + payload + b"x"
+def _large_headers() -> list[tuple[str, str]]:
+    # SETTINGS_MAX_FRAME_SIZE cannot go below 16384 bytes (RFC 7540 6.5.2),
+    # so the header block has to exceed that to span frames. HPACK Huffman
+    # encodes "~" in 13 bits, making 20,000 of them a ~32 KB field block,
+    # without the uncompressible random payload the first revision used.
     return [
         (":method", "GET"),
         (":scheme", "https"),
         (":authority", "example.com"),
         (":path", "/"),
-        ("x-large", payload),
+        ("x-large", "~" * 20000),
     ]
 
 
@@ -39,7 +31,7 @@ def _frame_lengths(data: bytes) -> list[int]:
     lengths = []
     offset = 0
     while offset < len(data):
-        body_len = int.from_bytes(data[offset:offset + 3], "big")
+        body_len = int.from_bytes(data[offset : offset + 3], "big")
         lengths.append(body_len)
         offset += 9 + body_len
     assert offset == len(data)
@@ -54,25 +46,21 @@ def test_large_headers_with_optional_priority(
     client = _new_connection(client_side=True)
     server = _new_connection(client_side=False)
 
-    # Pin both peers to the same SETTINGS_MAX_FRAME_SIZE.
-    client.local_settings[SettingCodes.MAX_FRAME_SIZE] = MAX_FRAME_SIZE
-    server.local_settings[SettingCodes.MAX_FRAME_SIZE] = MAX_FRAME_SIZE
-
     client.initiate_connection()
     server.initiate_connection()
     server.receive_data(client.data_to_send())
     client.receive_data(server.data_to_send())
     client.clear_outbound_data_buffer()
 
-    priority_kwargs = (
-        {} if priority_weight is None else {"priority_weight": priority_weight}
-    )
+    priority_kwargs = {} if priority_weight is None else {"priority_weight": priority_weight}
     client.send_headers(1, _large_headers(), end_stream=True, **priority_kwargs)
 
+    frame_size = client.max_outbound_frame_size
     data = client.data_to_send()
     lengths = _frame_lengths(data)
-    assert lengths
-    assert all(length <= MAX_FRAME_SIZE for length in lengths)
+    # The header block must really span frames, or the regression cannot show.
+    assert len(lengths) > 1
+    assert all(length <= frame_size for length in lengths)
 
     events = server.receive_data(data)
     requests = [event for event in events if isinstance(event, RequestReceived)]
