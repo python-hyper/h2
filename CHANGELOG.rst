@@ -7,6 +7,10 @@ dev
 **API Changes (Backward Incompatible)**
 
 - Support for Python 3.10 has been removed.
+- ``H2Connection.push_stream()`` now raises ``ProtocolError`` for a promised
+  request whose ``:method`` is not safe (only GET, HEAD, OPTIONS and TRACE may
+  be promised, RFC 9113 §8.4), and receiving such a PUSH_PROMISE is a protocol
+  error. This rejects pushes that were previously accepted.
 
 **API Changes (Backward Compatible)**
 
