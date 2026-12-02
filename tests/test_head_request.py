@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+import h2.config
 import h2.connection
 
 EXAMPLE_REQUEST_HEADERS_BYTES = [
@@ -119,3 +120,73 @@ class TestPushedHeadRequest:
     def test_pushed_get_response_with_content_length_rejects_empty_body(self, frame_factory) -> None:
         with pytest.raises(h2.exceptions.InvalidBodyLengthError):
             self._receive_pushed_response(frame_factory, b"GET")
+
+
+class TestUnsafePushMethods:
+    """RFC 9113 8.4: only safe request methods may be promised."""
+
+    @staticmethod
+    def _request_headers(method: str) -> list[tuple[str, str]]:
+        return [
+            (":method", method),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/"),
+        ]
+
+    @pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "TRACE"])
+    def test_peer_receives_safe_push_promise(self, frame_factory, method) -> None:
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self._request_headers("GET"), end_stream=True)
+
+        push_promise = frame_factory.build_push_promise_frame(
+            stream_id=1,
+            promised_stream_id=2,
+            headers=[(k.encode(), v.encode()) for k, v in self._request_headers(method)],
+            flags=["END_HEADERS"],
+        )
+        events = c.receive_data(push_promise.serialize())
+
+        pushed = [e for e in events if isinstance(e, h2.events.PushedStreamReceived)]
+        assert len(pushed) == 1
+        assert pushed[0].pushed_stream_id == 2
+
+    @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "CONNECT"])
+    def test_peer_rejects_unsafe_push_promise(self, frame_factory, method) -> None:
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self._request_headers("GET"), end_stream=True)
+
+        push_promise = frame_factory.build_push_promise_frame(
+            stream_id=1,
+            promised_stream_id=2,
+            headers=[(k.encode(), v.encode()) for k, v in self._request_headers(method)],
+            flags=["END_HEADERS"],
+        )
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(push_promise.serialize())
+
+    @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "CONNECT"])
+    def test_sender_cannot_promise_unsafe_request(self, frame_factory, method) -> None:
+        c = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=False),
+        )
+        c.receive_data(frame_factory.preamble())
+        c.receive_data(
+            frame_factory.build_headers_frame(
+                self._request_headers("GET"),
+            ).serialize(),
+        )
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.push_stream(
+                stream_id=1,
+                promised_stream_id=2,
+                request_headers=self._request_headers(method),
+            )
+
+        # The rejected promise must not emit frames or register a stream.
+        assert c.data_to_send() == b""
+        assert 2 not in c.streams

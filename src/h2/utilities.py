@@ -106,6 +106,31 @@ def extract_method_header(headers: Iterable[Header]) -> bytes | None:
     return None
 
 
+# RFC 9113 8.4: a promised request must be safe, and RFC 9110 9.2.1 defines
+# GET, HEAD, OPTIONS and TRACE as the safe methods. Methods are case-sensitive.
+SAFE_REQUEST_METHODS = frozenset({b"GET", b"HEAD", b"OPTIONS", b"TRACE"})
+
+
+def validate_safe_push_method(pushed_headers: Iterable[HeaderWeaklyTyped]) -> None:
+    """
+    Reject a PUSH_PROMISE whose request method is not safe (RFC 9113 8.4).
+
+    Senders must not promise unsafe requests and clients must treat such a
+    promise as a connection error; both directions share this check.
+    """
+    for name, value in pushed_headers:
+        if name not in (b":method", ":method"):
+            continue
+        method = value.encode("utf-8") if isinstance(value, str) else value
+        if method not in SAFE_REQUEST_METHODS:
+            msg = (
+                f"Pushed request method {method!r} is not safe; only GET, HEAD, "
+                f"OPTIONS and TRACE may be promised (RFC 9113 8.4)."
+            )
+            raise ProtocolError(msg)
+        return
+
+
 def is_informational_response(headers: Iterable[Header]) -> bool:
     """
     Searches headers list for a :status header to confirm that a given
