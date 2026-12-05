@@ -22,7 +22,7 @@ maintainers = [
 
 requires-python = ">=3.11"
 dependencies = [
-  "hyperframe>=6.1,<7",
+  "hyperframe>=6.2,<7",
   "hpack>=4.2,<5",
 ]
 dynamic = ["version"]

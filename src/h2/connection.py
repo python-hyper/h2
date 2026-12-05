@@ -420,8 +420,9 @@ class H2Connection:
     def _prepare_for_sending(self, frames: list[Frame]) -> None:
         if not frames:
             return
-        self._data_to_send += b"".join(f.serialize() for f in frames)
-        assert all(f.body_len <= self.max_outbound_frame_size for f in frames)
+        self._data_to_send += b"".join(
+            f.serialize(max_size=self.max_outbound_frame_size) for f in frames
+        )
 
     def _open_streams(self, remainder: int) -> int:
         """
@@ -534,7 +535,7 @@ class H2Connection:
             "Send Settings frame: %s", self.local_settings,
         )
 
-        self._data_to_send += preamble + f.serialize()
+        self._data_to_send += preamble + f.serialize(max_size=self.max_outbound_frame_size)
 
     def initiate_upgrade_connection(self, settings_header: bytes | None = None) -> bytes | None:
         """
