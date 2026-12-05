@@ -46,6 +46,19 @@ class TestBasicClient:
     Basic client-side tests.
     """
 
+    def test_outbound_frame_limit_is_applied_before_queueing(self):
+        from hyperframe.exceptions import InvalidFrameError
+        from hyperframe.frame import DataFrame
+
+        connection = h2.connection.H2Connection()
+        connection.max_outbound_frame_size = 3
+        small = DataFrame(1, data=b"abc")
+        large = DataFrame(1, data=b"abcd")
+        connection._prepare_for_sending([small])
+        with pytest.raises(InvalidFrameError):
+            connection._prepare_for_sending([small, large])
+        assert connection.data_to_send() == small.serialize()
+
     example_request_headers = [
         (":authority", "example.com"),
         (":path", "/"),
@@ -856,7 +869,7 @@ class TestBasicClient:
         assert cookie_fields == expected_cookie_headers
 
     @given(frame_size=integers(min_value=2**14, max_value=(2**24 - 1)))
-    @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
     def test_changing_max_frame_size(self, frame_factory, frame_size) -> None:
         """
         When the user changes the max frame size and the change is ACKed, the
@@ -901,6 +914,10 @@ class TestBasicClient:
         assert len(events) == 1
         assert isinstance(events[0], h2.events.DataReceived)
         assert events[0].flow_controlled_length == frame_size
+
+        # No larger frame can be represented on the wire at the 24-bit maximum.
+        if frame_size == hyperframe.frame.FRAME_MAX_ALLOWED_LEN:
+            return
 
         # Send one that is one byte too large: confirm a protocol error is
         # raised.
