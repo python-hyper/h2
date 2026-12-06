@@ -119,7 +119,12 @@ def validate_safe_push_method(pushed_headers: Iterable[HeaderWeaklyTyped]) -> No
     promise as a connection error; both directions share this check.
     """
     for name, value in pushed_headers:
-        if name not in (b":method", ":method"):
+        # Compare like with like: under `python -bb` a mixed str/bytes comparison
+        # raises BytesWarning, so branch on the header name type first.
+        if isinstance(name, bytes):
+            if name != b":method":
+                continue
+        elif name != ":method":
             continue
         method = value.encode("utf-8") if isinstance(value, str) else value
         if method not in SAFE_REQUEST_METHODS:
