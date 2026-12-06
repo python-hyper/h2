@@ -190,3 +190,22 @@ class TestUnsafePushMethods:
         # The rejected promise must not emit frames or register a stream.
         assert c.data_to_send() == b""
         assert 2 not in c.streams
+
+    def test_sender_accepts_a_generator_of_request_headers(self, frame_factory) -> None:
+        c = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=False),
+        )
+        c.receive_data(frame_factory.preamble())
+        c.receive_data(
+            frame_factory.build_headers_frame(
+                self._request_headers("GET"),
+            ).serialize(),
+        )
+        c.clear_outbound_data_buffer()
+
+        c.push_stream(
+            stream_id=1,
+            promised_stream_id=2,
+            request_headers=(h for h in self._request_headers("GET")),
+        )
+        assert c.data_to_send() != b""

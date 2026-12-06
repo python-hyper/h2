@@ -94,7 +94,7 @@ def _secure_headers(headers: Iterable[Header],
             yield header
 
 
-def extract_method_header(headers: Iterable[HeaderWeaklyTyped]) -> bytes | None:
+def extract_method_header(headers: Iterable[Header]) -> bytes | None:
     """
     Extracts the request method from the headers list.
     """
@@ -111,14 +111,14 @@ def extract_method_header(headers: Iterable[HeaderWeaklyTyped]) -> bytes | None:
 SAFE_REQUEST_METHODS = frozenset({b"GET", b"HEAD", b"OPTIONS", b"TRACE"})
 
 
-def validate_safe_push_method(pushed_headers: Iterable[HeaderWeaklyTyped]) -> None:
+def validate_safe_push_method(pushed_headers: Iterable[Header]) -> None:
     """
     Reject a PUSH_PROMISE whose request method is not safe (RFC 9113 8.4).
 
     Senders must not promise unsafe requests and clients must treat such a
-    promise as a connection error; both directions share this check. The
-    sender-side public API accepts weakly typed (str) headers, so the shared
-    check handles both spellings via extract_method_header.
+    promise as a connection error; both directions share this check. Callers
+    pass normalised byte headers (utf8_encode_headers on the sending side,
+    decoded headers on the receiving side).
     """
     method = extract_method_header(pushed_headers)
     if method is not None and method not in SAFE_REQUEST_METHODS:
