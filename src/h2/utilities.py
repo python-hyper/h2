@@ -94,7 +94,7 @@ def _secure_headers(headers: Iterable[Header],
             yield header
 
 
-def extract_method_header(headers: Iterable[Header]) -> bytes | None:
+def extract_method_header(headers: Iterable[HeaderWeaklyTyped]) -> bytes | None:
     """
     Extracts the request method from the headers list.
     """
@@ -116,24 +116,17 @@ def validate_safe_push_method(pushed_headers: Iterable[HeaderWeaklyTyped]) -> No
     Reject a PUSH_PROMISE whose request method is not safe (RFC 9113 8.4).
 
     Senders must not promise unsafe requests and clients must treat such a
-    promise as a connection error; both directions share this check.
+    promise as a connection error; both directions share this check. The
+    sender-side public API accepts weakly typed (str) headers, so the shared
+    check handles both spellings via extract_method_header.
     """
-    for name, value in pushed_headers:
-        # Compare like with like: under `python -bb` a mixed str/bytes comparison
-        # raises BytesWarning, so branch on the header name type first.
-        if isinstance(name, bytes):
-            if name != b":method":
-                continue
-        elif name != ":method":
-            continue
-        method = value.encode("utf-8") if isinstance(value, str) else value
-        if method not in SAFE_REQUEST_METHODS:
-            msg = (
-                f"Pushed request method {method!r} is not safe; only GET, HEAD, "
-                f"OPTIONS and TRACE may be promised (RFC 9113 8.4)."
-            )
-            raise ProtocolError(msg)
-        return
+    method = extract_method_header(pushed_headers)
+    if method is not None and method not in SAFE_REQUEST_METHODS:
+        msg = (
+            f"Pushed request method {method!r} is not safe; only GET, HEAD, "
+            f"OPTIONS and TRACE may be promised (RFC 9113 8.4)."
+        )
+        raise ProtocolError(msg)
 
 
 def is_informational_response(headers: Iterable[Header]) -> bool:
