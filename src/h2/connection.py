@@ -62,7 +62,12 @@ from .exceptions import (
 from .frame_buffer import FrameBuffer
 from .settings import ChangedSetting, SettingCodes, Settings
 from .stream import H2Stream, StreamClosedBy
-from .utilities import SizeLimitDict, guard_increment_window
+from .utilities import (
+    SizeLimitDict,
+    guard_increment_window,
+    utf8_encode_headers,
+    validate_safe_push_method,
+)
 from .windows import WindowManager
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -1010,6 +1015,13 @@ class H2Connection:
             msg = "Remote peer has disabled stream push"
             raise ProtocolError(msg)
 
+        # Normalise once, as send_headers does: validation and encoding then
+        # both read the materialised byte headers (a generator argument is
+        # consumed exactly once), and a rejected promise still leaves the
+        # connection untouched.
+        bytes_headers = utf8_encode_headers(request_headers)
+        validate_safe_push_method(bytes_headers)
+
         self.state_machine.process_input(ConnectionInputs.SEND_PUSH_PROMISE)
         stream = self._get_stream_by_id(stream_id)
 
@@ -1028,7 +1040,7 @@ class H2Connection:
         self.streams[promised_stream_id] = new_stream
 
         frames = stream.push_stream_in_band(
-            promised_stream_id, request_headers, self.encoder,
+            promised_stream_id, bytes_headers, self.encoder,
         )
         new_frames = new_stream.locally_pushed()
         self._prepare_for_sending(frames + new_frames)
@@ -1642,6 +1654,7 @@ class H2Connection:
             raise ProtocolError(msg)
 
         pushed_headers = _decode_headers(self.decoder, frame.data)
+        validate_safe_push_method(pushed_headers)
 
         events = self.state_machine.process_input(
             ConnectionInputs.RECV_PUSH_PROMISE,
