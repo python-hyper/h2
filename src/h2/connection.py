@@ -1661,9 +1661,9 @@ class H2Connection:
             # remote peer now believes exists.
             if (self._stream_closed_by(frame.stream_id) ==
                     StreamClosedBy.SEND_RST_STREAM):
-                f = RstStreamFrame(frame.promised_stream_id)
-                f.error_code = ErrorCodes.REFUSED_STREAM
-                return [f], events
+                return self._refuse_pushed_stream(
+                    frame.promised_stream_id, pushed_headers,
+                ), events
 
             msg = "Attempted to push on closed stream."
             raise ProtocolError(msg) from e
@@ -1687,9 +1687,9 @@ class H2Connection:
             # The parent stream was reset by us, so we presume that
             # PUSH_PROMISE was in flight when we reset the parent stream.
             # So we just reset the new stream.
-            f = RstStreamFrame(frame.promised_stream_id)
-            f.error_code = ErrorCodes.REFUSED_STREAM
-            return [f], events
+            return self._refuse_pushed_stream(
+                frame.promised_stream_id, pushed_headers,
+            ), events
 
         new_stream = self._begin_new_stream(
             frame.promised_stream_id, AllowedStreamIDs.EVEN,
@@ -1698,6 +1698,23 @@ class H2Connection:
         new_stream.remotely_pushed(pushed_headers)
 
         return frames, events + stream_events
+
+    def _refuse_pushed_stream(self, promised_stream_id: int, pushed_headers: Iterable[Header]) -> list[Frame]:
+        """
+        Reset a stream promised by a PUSH_PROMISE frame that arrived on a
+        stream we had already reset.
+
+        The PUSH_PROMISE still reserves the promised stream (RFC 9113 Section
+        5.1), so track it as reserved and then reset by us. Frames the remote
+        peer sent on it before seeing our RST_STREAM are then discarded like
+        frames on any other stream we reset, instead of being taken as the
+        start of a new stream.
+        """
+        new_stream = self._begin_new_stream(
+            promised_stream_id, AllowedStreamIDs.EVEN,
+        )
+        new_stream.remotely_pushed(pushed_headers)
+        return new_stream.reset_stream(ErrorCodes.REFUSED_STREAM)
 
     def _handle_data_on_closed_stream(self,
                                       events: list[Event],
