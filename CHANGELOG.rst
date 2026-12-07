@@ -16,6 +16,8 @@ dev
 
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- A ``PUSH_PROMISE`` received on a stream the client has already reset now reserves the promised stream before refusing it (RFC 9113 section 5.1),
+  so the pushed response that was already in flight is discarded instead of terminating the connection with ``PROTOCOL_ERROR``.
 
 4.4.1 (2026-08-03)
 ------------------
