@@ -14,6 +14,9 @@ dev
 
 **Bugfixes**
 
+- RST_STREAM frames on idle streams are now treated as connection errors of
+  type ``PROTOCOL_ERROR`` (RFC 9113, sections 5.1 and 6.4), instead of being
+  silently ignored.
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 

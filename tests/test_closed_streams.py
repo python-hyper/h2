@@ -139,6 +139,71 @@ class TestClosedStreams:
         events = c.receive_data(rst_stream_frame.serialize())
         assert not events
 
+    def test_rst_stream_on_idle_stream_is_connection_error(
+        self, frame_factory,
+    ) -> None:
+        """
+        RST_STREAM on an idle stream is a connection error of type
+        PROTOCOL_ERROR (RFC 9113 Sections 5.1 and 6.4), unlike RST_STREAM
+        on a closed stream which is ignored.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        c.initiate_connection()
+        c.receive_data(frame_factory.build_settings_frame(settings={}).serialize())
+
+        # Open and fully close stream 1 so the connection is established
+        # and stream 3 is idle (never opened).
+        f = frame_factory.build_headers_frame(
+            self.example_request_headers,
+            flags=["END_STREAM"],
+            stream_id=1,
+        )
+        c.receive_data(f.serialize())
+        c.send_headers(1, self.example_response_headers, end_stream=True)
+        c.clear_outbound_data_buffer()
+        _ = c.open_outbound_streams  # evict the closed stream
+
+        f = frame_factory.build_rst_stream_frame(stream_id=3)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=1,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
+    def test_rst_stream_on_idle_outbound_stream_is_connection_error(
+        self, frame_factory,
+    ) -> None:
+        """
+        Same for a client receiving RST_STREAM on a never-promised
+        server-initiated (idle) stream.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers, end_stream=True)
+
+        f = frame_factory.build_headers_frame(
+            self.example_response_headers,
+            flags=["END_STREAM"],
+            stream_id=1,
+        )
+        c.receive_data(f.serialize())
+        c.clear_outbound_data_buffer()
+        _ = c.open_outbound_streams  # evict the closed stream
+
+        f = frame_factory.build_rst_stream_frame(stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=0,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
     def test_receive_window_update_on_closed_stream(self, frame_factory) -> None:
         """
         WINDOW_UPDATE frame should be ignored if stream is in a closed state.
