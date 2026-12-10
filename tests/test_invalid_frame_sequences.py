@@ -79,6 +79,32 @@ class TestInvalidFrameSequences:
         with pytest.raises(h2.exceptions.ProtocolError):
             c.receive_data(f.serialize())
 
+    def test_clients_reject_headers_on_unpromised_even_streams(
+        self, frame_factory,
+    ) -> None:
+        """
+        Clients do not allow HEADERS on an idle server-initiated (even)
+        stream that was never promised via PUSH_PROMISE (RFC 9113
+        Section 5.1).
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+
+        f = frame_factory.build_headers_frame(
+            self.example_request_headers,
+            stream_id=2,
+        )
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=0,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
     @pytest.mark.parametrize("request_headers", [example_request_headers, example_request_headers_bytes])
     def test_clients_reject_odd_stream_pushes(self, frame_factory, request_headers) -> None:
         """
