@@ -1599,6 +1599,19 @@ class H2Connection:
         # If necessary, check we can open the stream. Also validate that the
         # stream ID is valid.
         if frame.stream_id not in self.streams:
+            if (
+                self.config.client_side
+                and frame.stream_id % 2 == 0
+                and frame.stream_id > self.highest_inbound_stream_id
+            ):
+                # A server-initiated stream can only be opened by
+                # PUSH_PROMISE; HEADERS on an idle stream is a connection
+                # error of type PROTOCOL_ERROR (RFC 9113 Section 5.1).
+                msg = (
+                    "Received HEADERS on idle server-initiated stream "
+                    "without PUSH_PROMISE"
+                )
+                raise ProtocolError(msg)
             max_open_streams = self.local_settings.max_concurrent_streams
             value = self.open_inbound_streams # take a copy due to the property accessor having side affects
             if (value + 1) > max_open_streams:
