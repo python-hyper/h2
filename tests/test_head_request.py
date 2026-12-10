@@ -59,3 +59,20 @@ class TestHeadRequest:
         c.receive_data(headers.serialize())
         with pytest.raises(h2.exceptions.InvalidBodyLengthError):
             c.receive_data(data.serialize())
+
+    def test_trailers_preserve_head_request_method(self, frame_factory) -> None:
+        """A trailers block must not erase the HEAD method used for response length checks."""
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, EXAMPLE_REQUEST_HEADERS)
+        c.send_headers(1, [(b"x-trailer", b"value")], end_stream=True)
+
+        headers = frame_factory.build_headers_frame(
+            [(b":status", b"200"), (b"content-length", b"1234")],
+        )
+        data = frame_factory.build_data_frame(data=b"", flags=["END_STREAM"])
+
+        c.receive_data(headers.serialize())
+        events = c.receive_data(data.serialize())
+
+        assert any(isinstance(event, h2.events.StreamEnded) for event in events)
