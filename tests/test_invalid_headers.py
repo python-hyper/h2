@@ -824,9 +824,40 @@ class TestFilter:
             c.send_headers(1, headers)
 
     @pytest.mark.parametrize("end_stream", [False, True])
-    def test_outbound_empty_trailer_block(self, frame_factory, end_stream) -> None:
+    @pytest.mark.parametrize("client_side", [True, False])
+    def test_outbound_empty_trailer_block(self, frame_factory, client_side, end_stream) -> None:
         # An empty trailer block must raise ProtocolError, not IndexError from
-        # the ``frames[0]`` lookup used to set END_STREAM.
+        # the ``header_blocks[0]`` lookup inside ``_build_headers_frames``.
+        request_headers = [
+            (b":authority", b"example.com"),
+            (b":path", b"/"),
+            (b":scheme", b"https"),
+            (b":method", b"POST"),
+        ]
+        if client_side:
+            c = h2.connection.H2Connection()
+            c.initiate_connection()
+            c.send_headers(1, request_headers, end_stream=False)
+        else:
+            config = h2.config.H2Configuration(client_side=False)
+            c = h2.connection.H2Connection(config=config)
+            c.initiate_connection()
+            c.receive_data(frame_factory.preamble())
+            c.receive_data(
+                frame_factory.build_headers_frame(request_headers).serialize()
+            )
+            c.send_headers(1, [(b":status", b"200")], end_stream=False)
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(
+            h2.exceptions.ProtocolError,
+            match=r"Cannot send an empty trailer block\.",
+        ):
+            c.send_headers(1, [], end_stream=end_stream)
+
+    def test_outbound_empty_trailer_block_on_closed_local_stream(self) -> None:
+        # Once our side of the stream is closed the state machine reports the
+        # state error, so the empty trailer check does not mask it.
         c = h2.connection.H2Connection()
         c.initiate_connection()
         c.send_headers(
@@ -835,17 +866,17 @@ class TestFilter:
                 (b":authority", b"example.com"),
                 (b":path", b"/"),
                 (b":scheme", b"https"),
-                (b":method", b"POST"),
+                (b":method", b"GET"),
             ],
-            end_stream=False,
+            end_stream=True,
         )
         c.clear_outbound_data_buffer()
 
         with pytest.raises(
             h2.exceptions.ProtocolError,
-            match=r"Cannot send an empty trailer block\.",
+            match=r"Invalid input StreamInputs.SEND_HEADERS in state",
         ):
-            c.send_headers(1, [], end_stream=end_stream)
+            c.send_headers(1, [])
 
     @pytest.mark.parametrize("hdr_validation_flags", [
         flags for flags in hdr_validation_combos
