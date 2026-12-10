@@ -876,6 +876,12 @@ class H2Stream:
 
         bytes_headers = utf8_encode_headers(headers)
 
+        if not bytes_headers and self.state_machine.headers_sent:
+            # An empty trailer block produces no frames, so there would be
+            # nothing to carry the END_STREAM flag.
+            msg = "Cannot send an empty trailer block."
+            raise ProtocolError(msg)
+
         if ((not self.state_machine.client) and
                 is_informational_response(bytes_headers)):
             if end_stream:
