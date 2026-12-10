@@ -79,6 +79,64 @@ class TestInvalidFrameSequences:
         with pytest.raises(h2.exceptions.ProtocolError):
             c.receive_data(f.serialize())
 
+    def test_data_on_reserved_remote_stream_is_connection_error(
+        self, frame_factory,
+    ) -> None:
+        """
+        DATA on a reserved (remote) stream is a connection error of type
+        PROTOCOL_ERROR, not a stream error (RFC 9113 Section 5.1).
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        f = frame_factory.build_push_promise_frame(
+            stream_id=1,
+            headers=self.example_request_headers,
+            promised_stream_id=2,
+        )
+        c.receive_data(f.serialize())
+
+        f = frame_factory.build_data_frame(b"x", stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=2,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
+    def test_data_on_reserved_local_stream_is_connection_error(
+        self, frame_factory,
+    ) -> None:
+        """
+        DATA on a reserved (local) stream is a connection error of type
+        PROTOCOL_ERROR, not a stream error (RFC 9113 Section 5.1).
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        c.initiate_connection()
+
+        f = frame_factory.build_headers_frame(
+            self.example_request_headers,
+            stream_id=1,
+        )
+        c.receive_data(f.serialize())
+        c.push_stream(1, 2, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        f = frame_factory.build_data_frame(b"x", stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=1,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
     @pytest.mark.parametrize("request_headers", [example_request_headers, example_request_headers_bytes])
     def test_clients_reject_odd_stream_pushes(self, frame_factory, request_headers) -> None:
         """

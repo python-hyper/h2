@@ -61,7 +61,7 @@ from .exceptions import (
 )
 from .frame_buffer import FrameBuffer
 from .settings import ChangedSetting, SettingCodes, Settings
-from .stream import H2Stream, StreamClosedBy
+from .stream import H2Stream, StreamClosedBy, StreamState
 from .utilities import SizeLimitDict, guard_increment_window
 from .windows import WindowManager
 
@@ -1746,14 +1746,24 @@ class H2Connection:
             flow_controlled_length,
         )
 
+        previous_state: StreamState | None = None
         try:
             stream = self._get_stream_by_id(frame.stream_id)
+            previous_state = stream.state_machine.state
             frames, stream_events = stream.receive_data(
                 frame.data,
                 "END_STREAM" in frame.flags,
                 flow_controlled_length,
             )
         except StreamClosedError as e:
+            if previous_state in (
+                StreamState.RESERVED_LOCAL,
+                StreamState.RESERVED_REMOTE,
+            ):
+                # DATA on a reserved stream is a connection error of type
+                # PROTOCOL_ERROR, not a stream error (RFC 9113 Section 5.1).
+                msg = "Received DATA frame on reserved stream"
+                raise ProtocolError(msg) from e
             # This stream is either marked as CLOSED or already gone from our
             # internal state.
             return self._handle_data_on_closed_stream(events, e, frame)
