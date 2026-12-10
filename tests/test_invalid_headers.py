@@ -823,6 +823,30 @@ class TestFilter:
         with pytest.raises(h2.exceptions.ProtocolError, match=r"Header name with zero length present\."):
             c.send_headers(1, headers)
 
+    @pytest.mark.parametrize("end_stream", [False, True])
+    def test_outbound_empty_trailer_block(self, frame_factory, end_stream) -> None:
+        # An empty trailer block must raise ProtocolError, not IndexError from
+        # the ``frames[0]`` lookup used to set END_STREAM.
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(
+            1,
+            [
+                (b":authority", b"example.com"),
+                (b":path", b"/"),
+                (b":scheme", b"https"),
+                (b":method", b"POST"),
+            ],
+            end_stream=False,
+        )
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(
+            h2.exceptions.ProtocolError,
+            match=r"Cannot send an empty trailer block\.",
+        ):
+            c.send_headers(1, [], end_stream=end_stream)
+
     @pytest.mark.parametrize("hdr_validation_flags", [
         flags for flags in hdr_validation_combos
         if flags.is_trailer and not flags.is_response_header
