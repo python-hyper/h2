@@ -14,6 +14,8 @@ dev
 
 **Bugfixes**
 
+- DATA frames on reserved streams are now treated as connection errors of
+  type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1), instead of stream errors.
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 
