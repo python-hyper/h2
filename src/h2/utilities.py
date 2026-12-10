@@ -745,3 +745,4 @@ class SizeLimitDict(collections.OrderedDict[int, Any]):
         if self._size_limit is not None:
             while len(self) > self._size_limit:
                 self.popitem(last=False)
+
