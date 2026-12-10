@@ -876,6 +876,18 @@ class H2Stream:
 
         bytes_headers = utf8_encode_headers(headers)
 
+        local_side_closed = self.state_machine.state in (
+            StreamState.HALF_CLOSED_LOCAL,
+            StreamState.CLOSED,
+        )
+        if not bytes_headers and self.state_machine.headers_sent and not local_side_closed:
+            # An empty trailer block produces no frames, so there would be
+            # nothing to carry the END_STREAM flag. Once our side is closed the
+            # state machine is left to report the state error instead, which is
+            # the truer one there.
+            msg = "Cannot send an empty trailer block."
+            raise ProtocolError(msg)
+
         if ((not self.state_machine.client) and
                 is_informational_response(bytes_headers)):
             if end_stream:
