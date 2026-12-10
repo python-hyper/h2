@@ -1856,8 +1856,11 @@ class H2Connection:
         )
         try:
             stream = self._get_stream_by_id(frame.stream_id)
-        except NoSuchStreamError:
-            # The stream is missing. That's ok, we just do nothing here.
+        except StreamClosedError:
+            # The stream existed and is now closed. That's ok, we just do
+            # nothing here. A never-opened (idle) stream raises plain
+            # NoSuchStreamError instead, which propagates as a connection
+            # error of type PROTOCOL_ERROR (RFC 9113 Sections 5.1, 6.4).
             stream_frames: list[Frame] = []
             stream_events: list[Event] = []
         else:
