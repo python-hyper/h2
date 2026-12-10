@@ -272,7 +272,7 @@ def _reject_illegal_value_characters(headers: Iterable[Header],
                 field_value[-1] == 0x20 or
                 field_value[-1] == 0x09
             ):
-                msg = f"Received header value surrounded by whitespace {field_value!r}"
+                msg = f"Header value surrounded by whitespace {field_value!r}"
                 raise ProtocolError(msg)
 
         yield header
@@ -706,6 +706,9 @@ def validate_outbound_headers(headers: Iterable[Header],
     headers = _reject_illegal_name_characters(
         headers, hdr_validation_flags,
     )
+    headers = _reject_illegal_value_characters(
+        headers, hdr_validation_flags,
+    )
     headers = _reject_empty_header_names(
         headers, hdr_validation_flags,
     )
@@ -742,4 +745,3 @@ class SizeLimitDict(collections.OrderedDict[int, Any]):
         if self._size_limit is not None:
             while len(self) > self._size_limit:
                 self.popitem(last=False)
-
