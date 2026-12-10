@@ -801,6 +801,60 @@ class TestFilter:
         with pytest.raises(h2.exceptions.ProtocolError):
             list(h2.utilities.validate_headers([(b"", b"foobar")], hdr_validation_flags))
 
+    illegal_value_characters = [
+        b"bar\x00baz",
+        b"bar\nbaz",
+        b"bar\rbaz",
+        b" bar",
+        b"bar ",
+        b"\tbar",
+        b"bar\t",
+    ]
+
+    @pytest.mark.parametrize("hdr_validation_flags", hdr_validation_combos)
+    @pytest.mark.parametrize("invalid_value", illegal_value_characters)
+    def test_inbound_illegal_value_characters(self, hdr_validation_flags, invalid_value) -> None:
+        with pytest.raises(h2.exceptions.ProtocolError):
+            list(h2.utilities.validate_headers([(b"foo", invalid_value)], hdr_validation_flags))
+
+    @pytest.mark.parametrize("hdr_validation_flags", hdr_validation_combos)
+    @pytest.mark.parametrize("invalid_value", illegal_value_characters)
+    def test_outbound_illegal_value_characters(self, hdr_validation_flags, invalid_value) -> None:
+        with pytest.raises(h2.exceptions.ProtocolError):
+            list(h2.utilities.validate_outbound_headers([(b"foo", invalid_value)], hdr_validation_flags))
+
+    @pytest.mark.parametrize("hdr_validation_flags", [
+        flags for flags in hdr_validation_combos
+        if not flags.is_response_header
+    ])
+    def test_empty_header_value_allowed(self, hdr_validation_flags) -> None:
+        # An empty field value is explicitly allowed, see RFC 7230 section 3.2.4.
+        headers = [(b"foo", b"")]
+        if not hdr_validation_flags.is_trailer:
+            headers = [
+                (b":authority", b"example.com"),
+                (b":path", b"/"),
+                (b":scheme", b"https"),
+                (b":method", b"GET"),
+                *headers,
+            ]
+        assert list(h2.utilities.validate_outbound_headers(headers, hdr_validation_flags)) == headers
+
+    def test_outbound_illegal_value_characters_send_headers(self) -> None:
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+
+        headers = [
+            (b":authority", b"example.com"),
+            (b":path", b"/"),
+            (b":scheme", b"https"),
+            (b":method", b"GET"),
+            (b"x-custom", b"bad\rvalue"),
+        ]
+        with pytest.raises(h2.exceptions.ProtocolError, match=r"Illegal character"):
+            c.send_headers(1, headers)
+
     @pytest.mark.parametrize("hdr_validation_flags", hdr_validation_combos)
     def test_outbound_header_name_length(self, hdr_validation_flags) -> None:
         # An empty outbound header name must raise ProtocolError, not IndexError
