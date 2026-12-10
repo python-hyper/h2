@@ -16,6 +16,8 @@ dev
 
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Inbound frames larger than the local ``SETTINGS_MAX_FRAME_SIZE`` are now rejected with ``FrameTooLargeError`` as soon as their frame header arrives, instead of after the whole frame body (up to 16 MiB) has been buffered. As a consequence, a client that receives non-HTTP/2 data (e.g. an HTTP/1.1 response) now usually gets an error immediately instead of waiting for more data.
+- A changed ``SETTINGS_MAX_FRAME_SIZE`` (larger or smaller) now applies to frames that follow the SETTINGS ACK in the same ``receive_data()`` call; previously the old limit was used until the next call.
 
 4.4.1 (2026-08-03)
 ------------------

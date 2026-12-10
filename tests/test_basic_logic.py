@@ -855,6 +855,43 @@ class TestBasicClient:
 
         assert cookie_fields == expected_cookie_headers
 
+    def test_larger_frame_after_settings_ack_in_same_data(self, frame_factory) -> None:
+        """
+        A frame that is larger than the old max frame size, but allowed by the
+        new one, is accepted when it arrives in the same chunk of data as the
+        SETTINGS ACK, also when only its frame header arrives with the ACK.
+        """
+        frame_factory.refresh_encoder()
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers, end_stream=True)
+        headers_frame = frame_factory.build_headers_frame(
+            headers=self.example_response_headers,
+        )
+        c.receive_data(headers_frame.serialize())
+        c.update_settings({h2.settings.SettingCodes.MAX_FRAME_SIZE: 50000})
+        c.increment_flow_control_window(increment=100000)
+        c.increment_flow_control_window(increment=100000, stream_id=1)
+
+        settings_ack = frame_factory.build_settings_frame({}, ack=True)
+        data = frame_factory.build_data_frame(data=b"\x00" * 40000).serialize()
+
+        events = c.receive_data(settings_ack.serialize() + data)
+
+        assert len(events) == 2
+        assert isinstance(events[0], h2.events.SettingsAcknowledged)
+        assert isinstance(events[1], h2.events.DataReceived)
+        assert events[1].flow_controlled_length == 40000
+
+        # The same holds when only the frame header arrives with the ACK.
+        c.update_settings({h2.settings.SettingCodes.MAX_FRAME_SIZE: 60000})
+        c.receive_data(settings_ack.serialize() + data[:9])
+        events = c.receive_data(data[9:])
+
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.DataReceived)
+        assert events[0].flow_controlled_length == 40000
+
     @given(frame_size=integers(min_value=2**14, max_value=(2**24 - 1)))
     @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
     def test_changing_max_frame_size(self, frame_factory, frame_size) -> None:
@@ -1597,6 +1634,30 @@ class TestBasicServer:
 
         with pytest.raises(h2.exceptions.ProtocolError):
             c.receive_data(data_frame.serialize())
+
+        expected_frame = frame_factory.build_goaway_frame(
+            last_stream_id=1, error_code=h2.errors.ErrorCodes.FRAME_SIZE_ERROR,
+        )
+        assert c.data_to_send() == expected_frame.serialize()
+
+    def test_oversize_frame_rejected_before_body_arrives(self, frame_factory) -> None:
+        """
+        An oversize frame is rejected as soon as its frame header arrives,
+        without buffering the (possibly huge) frame body first.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        h = frame_factory.build_headers_frame(self.example_request_headers)
+        c.receive_data(h.serialize())
+        c.clear_outbound_data_buffer()
+
+        # Only the 9-byte header of a DATA frame announcing the largest
+        # possible length (2**24 - 1), but none of its body.
+        data_frame = frame_factory.build_data_frame(b"\x01" * 17000)
+        header = b"\xff\xff\xff" + data_frame.serialize()[3:9]
+
+        with pytest.raises(h2.exceptions.FrameTooLargeError):
+            c.receive_data(header)
 
         expected_frame = frame_factory.build_goaway_frame(
             last_stream_id=1, error_code=h2.errors.ErrorCodes.FRAME_SIZE_ERROR,
