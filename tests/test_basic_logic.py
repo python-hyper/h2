@@ -530,7 +530,9 @@ class TestBasicClient:
         Sending headers that are oversized generates a stream of CONTINUATION
         frames.
         """
-        all_bytes = [chr(x).encode("latin1") for x in range(256)]
+        # Printable ASCII only: header values containing NUL, CR, LF or
+        # surrounding whitespace are rejected by outbound header validation.
+        all_bytes = [chr(x).encode("latin1") for x in range(0x20, 0x7f)]
 
         large_binary_string = b"".join(
             random.choice(all_bytes) for _ in range(256)
