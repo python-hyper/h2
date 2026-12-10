@@ -1094,7 +1094,11 @@ class H2Stream:
             ).stream_ended = cast("StreamEnded", es_events[0])
             events += es_events
 
-        self._initialize_content_length(headers)
+        if not isinstance(headers_event, TrailersReceived):
+            self._initialize_content_length(headers)
+
+        if end_stream:
+            self._track_content_length(0, end_stream=True)
 
         if isinstance(headers_event, TrailersReceived) and not end_stream:
             msg = "Trailers must have END_STREAM set"
@@ -1360,14 +1364,24 @@ class H2Stream:
         _expected_content_length field from it. It's not an error for no
         Content-Length header to be present.
         """
-        if self.request_method == b"HEAD":
-            self._expected_content_length = 0
-            return
+        content_length, response_status = self._parse_content_length(headers)
 
+        if response_status == b"204" and content_length not in (None, 0):
+            msg = "204 responses cannot have a non-zero Content-Length"
+            raise ProtocolError(msg)
+
+        no_content = response_status in (b"204", b"304") or self.request_method == b"HEAD"
+        self._expected_content_length = 0 if no_content else content_length
+
+    def _parse_content_length(self, headers: Iterable[Header]) -> tuple[int | None, bytes | None]:
+        """Parse content length and response status from a header block."""
         content_length = None
+        response_status = None
 
         for n, v in headers:
-            if n == b"content-length":
+            if n == b":status":
+                response_status = v
+            elif n == b"content-length":
                 if not v.isdigit():
                     # https://www.rfc-editor.org/rfc/rfc9110.html#name-content-length
                     # RFC grammar for content-length is 1*DIGIT, so any non-digit value is invalid.
@@ -1385,7 +1399,7 @@ class H2Stream:
                     msg = f"Conflicting content-length headers: {content_length} and {parsed_content_length}"
                     raise ProtocolError(msg)
 
-        self._expected_content_length = content_length
+        return content_length, response_status
 
     def _track_content_length(self, length: int, end_stream: bool) -> None:
         """

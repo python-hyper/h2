@@ -255,3 +255,97 @@ class TestInvalidContentLengths:
             error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
         )
         assert c.data_to_send() == expected_frame.serialize()
+
+    def test_insufficient_data_when_headers_end_stream(self, frame_factory) -> None:
+        """An initial HEADERS frame ending a stream must validate content-length."""
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+
+        headers = frame_factory.build_headers_frame(
+            headers=[*self.example_request_headers_bytes_without_content_length, (b"content-length", b"15")],
+            flags=["END_STREAM"],
+        )
+
+        with pytest.raises(h2.exceptions.InvalidBodyLengthError) as exp:
+            c.receive_data(headers.serialize())
+
+        assert exp.value.expected_length == 15
+        assert exp.value.actual_length == 0
+
+    def test_insufficient_response_data_when_headers_end_stream(self, frame_factory) -> None:
+        """A response HEADERS frame ending a stream must validate content-length."""
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(
+            1,
+            [
+                (b":method", b"GET"),
+                (b":scheme", b"https"),
+                (b":authority", b"example.com"),
+                (b":path", b"/"),
+            ],
+            end_stream=True,
+        )
+
+        headers = frame_factory.build_headers_frame(
+            headers=[(b":status", b"200"), (b"content-length", b"1234")],
+            flags=["END_STREAM"],
+        )
+
+        with pytest.raises(h2.exceptions.InvalidBodyLengthError) as exp:
+            c.receive_data(headers.serialize())
+
+        assert exp.value.expected_length == 1234
+        assert exp.value.actual_length == 0
+
+    @pytest.mark.parametrize("end_stream_on_headers", [True, False])
+    def test_304_content_length_with_no_content(self, frame_factory, end_stream_on_headers) -> None:
+        """A 304's representation length is not the length of its message body."""
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(
+            1,
+            [
+                (b":method", b"GET"),
+                (b":scheme", b"https"),
+                (b":authority", b"example.com"),
+                (b":path", b"/"),
+            ],
+            end_stream=True,
+        )
+
+        headers = frame_factory.build_headers_frame(
+            headers=[(b":status", b"304"), (b"content-length", b"1234")],
+            flags=["END_STREAM"] if end_stream_on_headers else [],
+        )
+        events = c.receive_data(headers.serialize())
+
+        if not end_stream_on_headers:
+            data = frame_factory.build_data_frame(data=b"", flags=["END_STREAM"])
+            events = c.receive_data(data.serialize())
+
+        assert any(isinstance(event, h2.events.StreamEnded) for event in events)
+
+    def test_204_rejects_content_length(self, frame_factory) -> None:
+        """A 204 response cannot have a non-zero content length."""
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(
+            1,
+            [
+                (b":method", b"GET"),
+                (b":scheme", b"https"),
+                (b":authority", b"example.com"),
+                (b":path", b"/"),
+            ],
+            end_stream=True,
+        )
+
+        headers = frame_factory.build_headers_frame(
+            headers=[(b":status", b"204"), (b"content-length", b"1234")],
+            flags=["END_STREAM"],
+        )
+
+        with pytest.raises(h2.exceptions.ProtocolError, match="204 responses cannot have a non-zero Content-Length"):
+            c.receive_data(headers.serialize())
