@@ -14,6 +14,8 @@ dev
 
 **Bugfixes**
 
+- Enforce the direction of ``WINDOW_UPDATE`` on reserved pushed streams as
+  required by RFC 9113 section 5.1.
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 
