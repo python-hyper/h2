@@ -478,7 +478,7 @@ class TestBasicClient:
         """
         c = h2.connection.H2Connection()
         c.initiate_connection()
-        c.local_settings.enable_push = 0
+        c.update_settings({h2.settings.SettingCodes.ENABLE_PUSH: 0})
         c.send_headers(1, self.example_request_headers, end_stream=False)
 
         f1 = frame_factory.build_settings_frame({}, ack=True)
@@ -491,6 +491,7 @@ class TestBasicClient:
             headers=self.example_request_headers,
             flags=["END_HEADERS"],
         )
+        c.receive_data(f1.serialize())  # Connection preface.
         c.receive_data(f1.serialize())
         c.receive_data(f2.serialize())
         c.clear_outbound_data_buffer()
@@ -675,6 +676,8 @@ class TestBasicClient:
         c.update_settings(new_settings)
 
         f = frame_factory.build_settings_frame({}, ack=True)
+        # The connection preface also carries a SETTINGS frame.
+        assert c.receive_data(f.serialize())[0].changed_settings == {}
         events = c.receive_data(f.serialize())
 
         assert len(events) == 1
@@ -684,6 +687,56 @@ class TestBasicClient:
         assert len(event.changed_settings) == len(new_settings)
         for setting, value in new_settings.items():
             assert event.changed_settings[setting].new_value == value
+
+    def test_settings_ack_only_applies_the_oldest_frame(self) -> None:
+        """
+        The peer cannot acknowledge a frame it has not yet received.
+        """
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=False),
+        )
+        client.initiate_connection()
+        server.initiate_connection()
+        server.receive_data(client.data_to_send())
+        client.receive_data(server.data_to_send())
+        server.receive_data(client.data_to_send())
+
+        streams = h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS
+        frame_size = h2.settings.SettingCodes.MAX_FRAME_SIZE
+        client.update_settings({streams: 17})
+        first = client.data_to_send()
+        client.update_settings({streams: 23, frame_size: 17001})
+        second = client.data_to_send()
+
+        server.receive_data(first)
+        ack, = client.receive_data(server.data_to_send())
+        assert set(ack.changed_settings) == {streams}
+        assert client.local_settings.max_concurrent_streams == 17
+        assert client.max_inbound_frame_size == server.max_outbound_frame_size == 16384
+
+        server.receive_data(second)
+        ack, = client.receive_data(server.data_to_send())
+        assert set(ack.changed_settings) == {streams, frame_size}
+        assert ack.changed_settings[streams].original_value == 17
+        assert client.local_settings.max_concurrent_streams == 23
+        assert client.max_inbound_frame_size == server.max_outbound_frame_size == 17001
+
+    def test_empty_settings_ack_does_not_apply_later_changes(self, frame_factory) -> None:
+        """
+        Empty frames have their own ACK, even if the caller reuses the dict.
+        """
+        c = h2.connection.H2Connection()
+        settings = {}
+        c.update_settings(settings)
+        settings[h2.settings.SettingCodes.MAX_FRAME_SIZE] = 17001
+        c.update_settings(settings)
+        ack = frame_factory.build_settings_frame({}, ack=True).serialize()
+        assert c.receive_data(ack)[0].changed_settings == {}
+        assert c.max_inbound_frame_size == 16384
+        c.receive_data(ack)
+        assert c.max_inbound_frame_size == 17001
+        assert c.receive_data(ack)[0].changed_settings == {}
 
     def test_cannot_create_new_outbound_stream_over_limit(self, frame_factory) -> None:
         """
@@ -879,10 +932,11 @@ class TestBasicClient:
         c.receive_data(headers_frame.serialize())
 
         # Change the max frame size.
+        settings_ack = frame_factory.build_settings_frame({}, ack=True)
+        c.receive_data(settings_ack.serialize())
         c.update_settings(
             {h2.settings.SettingCodes.MAX_FRAME_SIZE: frame_size},
         )
-        settings_ack = frame_factory.build_settings_frame({}, ack=True)
         c.receive_data(settings_ack.serialize())
 
         # Greatly increase the flow control windows: we're not here to test

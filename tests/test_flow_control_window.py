@@ -717,6 +717,7 @@ class TestAutomaticFlowControl:
         settings_frame = frame_factory.build_settings_frame(
             settings={}, ack=True,
         )
+        c.receive_data(settings_frame.serialize())  # Connection preface.
         c.receive_data(settings_frame.serialize())
         c.clear_outbound_data_buffer()
 
