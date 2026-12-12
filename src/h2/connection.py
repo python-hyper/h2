@@ -61,7 +61,7 @@ from .exceptions import (
 )
 from .frame_buffer import FrameBuffer
 from .settings import ChangedSetting, SettingCodes, Settings
-from .stream import H2Stream, StreamClosedBy
+from .stream import H2Stream, StreamClosedBy, StreamState
 from .utilities import SizeLimitDict, guard_increment_window
 from .windows import WindowManager
 
@@ -423,11 +423,11 @@ class H2Connection:
         self._data_to_send += b"".join(f.serialize() for f in frames)
         assert all(f.body_len <= self.max_outbound_frame_size for f in frames)
 
-    def _open_streams(self, remainder: int) -> int:
+    def _open_streams(self, remainder: int, cleanup_closed: bool = True) -> int:
         """
         A common method of counting number of open streams. Returns the number
         of streams that are open *and* that have (stream ID % 2) == remainder.
-        While it iterates, also deletes any closed streams.
+        By default, also deletes any closed streams while it iterates.
         """
         count = 0
         to_delete = []
@@ -435,7 +435,7 @@ class H2Connection:
         for stream_id, stream in self.streams.items():
             if stream.open and (stream_id % 2 == remainder):
                 count += 1
-            elif stream.closed:
+            elif stream.closed and cleanup_closed:
                 to_delete.append(stream_id)
 
         for stream_id in to_delete:
@@ -792,10 +792,17 @@ class H2Connection:
             "Send headers on stream ID %d", stream_id,
         )
 
-        # Check we can open the stream.
-        if stream_id not in self.streams:
+        # A reserved push already exists, but response HEADERS still open it.
+        new_stream = stream_id not in self.streams
+        if (
+            new_stream or
+            self.streams[stream_id].state_machine.state == StreamState.RESERVED_LOCAL
+        ):
             max_open_streams = self.remote_settings.max_concurrent_streams
-            value = self.open_outbound_streams # take a copy due to the property accessor having side affects
+            # The new reservation check must not evict existing closed streams.
+            value = self.open_outbound_streams if new_stream else self._open_streams(
+                int(self.config.client_side), cleanup_closed=False,
+            )
             if (value + 1) > max_open_streams:
                 msg = f"Max outbound streams is {max_open_streams}, {value} open"
                 raise TooManyStreamsError(msg)
@@ -1598,9 +1605,15 @@ class H2Connection:
         """
         # If necessary, check we can open the stream. Also validate that the
         # stream ID is valid.
-        if frame.stream_id not in self.streams:
+        new_stream = frame.stream_id not in self.streams
+        if (
+            new_stream or
+            self.streams[frame.stream_id].state_machine.state == StreamState.RESERVED_REMOTE
+        ):
             max_open_streams = self.local_settings.max_concurrent_streams
-            value = self.open_inbound_streams # take a copy due to the property accessor having side affects
+            value = self.open_inbound_streams if new_stream else self._open_streams(
+                int(not self.config.client_side), cleanup_closed=False,
+            )
             if (value + 1) > max_open_streams:
                 msg = f"Max inbound streams is {max_open_streams}, {value} open"
                 raise TooManyStreamsError(msg)
