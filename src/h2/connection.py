@@ -873,10 +873,11 @@ class H2Connection:
         :type pad_length: ``int``
         :returns: Nothing
         """
+        data_length = data.nbytes if isinstance(data, memoryview) else len(data)
         self.config.logger.debug(
-            "Send data on stream ID %d with len %d", stream_id, len(data),
+            "Send data on stream ID %d with len %d", stream_id, data_length,
         )
-        frame_size = len(data)
+        frame_size = data_length
         if pad_length is not None:
             if not isinstance(pad_length, int):
                 msg = "pad_length must be an int"
