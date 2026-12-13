@@ -115,6 +115,21 @@ class TestFlowControl:
         c._get_stream_by_id(1).outbound_flow_control_window = -100
         c.send_data(1, b"", end_stream=True)
 
+    def test_cannot_send_empty_data_without_end_stream_when_window_negative(
+        self,
+    ) -> None:
+        """
+        Sending an empty DATA frame without END_STREAM when the flow
+        control window is negative raises FlowControlError: RFC 9113
+        Section 6.9.1 only exempts empty frames that end the stream.
+        """
+        c = h2.connection.H2Connection()
+        c.send_headers(1, self.example_request_headers)
+        c.outbound_flow_control_window = -100
+        c._get_stream_by_id(1).outbound_flow_control_window = -100
+        with pytest.raises(h2.exceptions.FlowControlError):
+            c.send_data(1, b"", end_stream=False)
+
     def test_flow_control_is_limited_by_connection(self) -> None:
         """
         The flow control window is limited by the flow control of the

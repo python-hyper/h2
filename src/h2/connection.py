@@ -893,6 +893,18 @@ class H2Connection:
         if frame_size > 0 and frame_size > self.local_flow_control_window(stream_id):
             msg = f"Cannot send {frame_size} bytes, flow control window is {self.local_flow_control_window(stream_id)}"
             raise FlowControlError(msg)
+        if (
+            frame_size == 0
+            and not end_stream
+            and self.local_flow_control_window(stream_id) <= 0
+        ):
+            # RFC 9113 Section 6.9.1 only permits an empty DATA frame
+            # without flow-control credit when it carries END_STREAM.
+            msg = (
+                "Cannot send empty DATA frame without END_STREAM, "
+                f"flow control window is {self.local_flow_control_window(stream_id)}"
+            )
+            raise FlowControlError(msg)
         if frame_size > self.max_outbound_frame_size:
             msg = f"Cannot send frame size {frame_size}, max frame size is {self.max_outbound_frame_size}"
             raise FrameTooLargeError(msg)
