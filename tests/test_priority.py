@@ -274,6 +274,75 @@ class TestPriority:
 
         assert not c.data_to_send()
 
+    @pytest.mark.parametrize("retry_stream_id", [1, 3])
+    @pytest.mark.parametrize(
+        "priority_kwargs",
+        [
+            {"priority_weight": 0},
+            {"priority_weight": 257},
+            {"priority_depends_on": 1},
+        ],
+    )
+    def test_rejected_headers_priority_preserves_connection(self, retry_stream_id, priority_kwargs) -> None:
+        """
+        A rejected priority must not consume a stream or change HPACK state.
+        """
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(config=self.server_config)
+        client.initiate_connection()
+        server.initiate_connection()
+        server.receive_data(client.data_to_send())
+        client.receive_data(server.data_to_send())
+        server.receive_data(client.data_to_send())
+        headers = [*self.example_request_headers_bytes, (b"x-example", b"recovery")]
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            client.send_headers(1, headers, end_stream=True, **priority_kwargs)
+
+        assert not client.data_to_send()
+        client.send_headers(retry_stream_id, headers, end_stream=True, priority_weight=16)
+        events = server.receive_data(client.data_to_send())
+
+        assert isinstance(events[0], h2.events.RequestReceived)
+        assert events[0].stream_id == retry_stream_id
+        assert events[0].headers == headers
+        assert isinstance(events[1], h2.events.StreamEnded)
+        assert isinstance(events[2], h2.events.PriorityUpdated)
+        assert events[2].weight == 16
+
+    @pytest.mark.parametrize(
+        "priority_kwargs",
+        [
+            {"priority_weight": 16},
+            {"priority_depends_on": 0},
+            {"priority_exclusive": False},
+        ],
+    )
+    def test_rejected_server_priority_preserves_response(self, priority_kwargs) -> None:
+        """
+        A server can retry a response after rejecting priority options.
+        """
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(config=self.server_config)
+        client.initiate_connection()
+        server.initiate_connection()
+        server.receive_data(client.data_to_send())
+        client.receive_data(server.data_to_send())
+        client.send_headers(1, self.example_request_headers_bytes, end_stream=True)
+        server.receive_data(client.data_to_send())
+        headers = [(b":status", b"200"), (b"server", b"pytest-h2")]
+
+        with pytest.raises(h2.exceptions.RFC1122Error):
+            server.send_headers(1, headers, end_stream=True, **priority_kwargs)
+
+        assert not server.data_to_send()
+        server.send_headers(1, headers, end_stream=True)
+        events = client.receive_data(server.data_to_send())
+
+        assert isinstance(events[0], h2.events.ResponseReceived)
+        assert events[0].headers == headers
+        assert isinstance(events[1], h2.events.StreamEnded)
+
     def test_prioritize_defaults(self, frame_factory) -> None:
         """
         When prioritize() is called with no explicit arguments, it emits a
