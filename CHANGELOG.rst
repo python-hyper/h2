@@ -16,6 +16,7 @@ dev
 
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Ordinary CONNECT requests without an ``:authority`` containing a host and port (RFC 9113 section 8.5) now raise ``ProtocolError`` instead of being accepted via a ``Host`` header or an empty/portless ``:authority``.
 
 4.4.1 (2026-08-03)
 ------------------

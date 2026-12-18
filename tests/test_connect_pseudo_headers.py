@@ -6,7 +6,12 @@ import pytest
 
 from h2.config import H2Configuration
 from h2.connection import H2Connection
-from h2.utilities import HeaderValidationFlags, validate_outbound_headers
+from h2.exceptions import ProtocolError
+from h2.utilities import (
+    HeaderValidationFlags,
+    validate_headers,
+    validate_outbound_headers,
+)
 
 
 def _new_conn() -> H2Connection:
@@ -97,3 +102,37 @@ def test_non_connect_still_requires_scheme_and_path() -> None:
     with pytest.raises(Exception):
         list(validate_outbound_headers(hdrs_bytes, _client_req_flags()))
 
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        # Host is not a substitute for :authority on ordinary CONNECT.
+        [(b":method", b"CONNECT"), (b"host", b"example.com:443")],
+        [(b":method", b"CONNECT"), (b":authority", b"")],
+        [(b":method", b"CONNECT"), (b":authority", b"example.com")],
+        [(b":method", b"CONNECT"), (b":authority", b"example.com:abc")],
+        [(b":method", b"CONNECT"), (b":authority", b":443")],
+        [(b":method", b"CONNECT"), (b":authority", b"[::1]")],
+    ],
+)
+def test_ordinary_connect_requires_authority_host_and_port(headers) -> None:
+    server_flags = HeaderValidationFlags(
+        is_client=False,
+        is_trailer=False,
+        is_response_header=False,
+        is_push_promise=False,
+    )
+    with pytest.raises(ProtocolError):
+        list(validate_headers(headers, server_flags))
+    with pytest.raises(ProtocolError):
+        list(validate_outbound_headers(headers, _client_req_flags()))
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [b"example.com:443", b"[::1]:443"],
+)
+def test_ordinary_connect_accepts_authority_host_and_port(authority) -> None:
+    headers = [(b":method", b"CONNECT"), (b":authority", authority)]
+    assert list(validate_outbound_headers(headers, _client_req_flags()))
