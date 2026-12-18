@@ -414,7 +414,7 @@ def _check_pseudo_header_field_acceptability(  # noqa: C901
             if b":scheme" in pseudo_headers or b":path" in pseudo_headers:
                 msg = "Ordinary CONNECT MUST NOT include :scheme or :path"
                 raise ProtocolError(msg)
-            # :authority presence is enforced elsewhere; no extra asserts here.
+            # :authority host:port is enforced by the host/authority checker.
         elif is_extended_connect:
             # Extended CONNECT (RFC 8441 s4): require the regular tuple.
             _assert_header_in_set(b":scheme", pseudo_headers)
@@ -438,6 +438,25 @@ def _check_pseudo_header_field_acceptability(  # noqa: C901
                 raise ProtocolError(msg)
 
 
+def _is_valid_connect_authority(authority: bytes | None) -> bool:
+    """
+    An ordinary CONNECT :authority must be in authority-form with both a
+    host and a numeric port: ``host:port`` or ``[ipv6]:port``.
+    """
+    if not authority:
+        return False
+    if authority.startswith(b"["):
+        closing = authority.find(b"]")
+        if closing <= 1 or authority[closing + 1:closing + 2] != b":":
+            return False
+        port = authority[closing + 2:]
+    else:
+        host, sep, port = authority.rpartition(b":")
+        if not sep or not host or b":" in host:
+            return False
+    return port.isdigit()
+
+
 def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Header, None, None]:
     """
     Given the :authority and Host headers from a request block that isn't
@@ -457,10 +476,16 @@ def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Head
     # and against sending duplicate headers.
     authority_header_val = None
     host_header_val = None
+    method = None
+    is_extended_connect = False
 
     for header in headers:
         if header[0] == b":authority":
             authority_header_val = header[1]
+        elif header[0] == b":method":
+            method = header[1]
+        elif header[0] == b":protocol":
+            is_extended_connect = True
         elif header[0] == b"host":
             if host_header_val is not None:
                 msg = "Request header block has multiple Host headers."
@@ -479,6 +504,18 @@ def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Head
     if not authority_present and not host_present:
         msg = "Request header block does not have an :authority or Host header."
         raise ProtocolError(msg)
+
+    # Ordinary CONNECT (RFC 9113 s8.5) carries the target host and port in
+    # :authority; a Host header is not a substitute, and the value must
+    # contain a usable host and port. Extended CONNECT (RFC 8441) uses the
+    # regular request tuple, so it is exempt.
+    if method == b"CONNECT" and not is_extended_connect:
+        if not _is_valid_connect_authority(authority_header_val):
+            msg = (
+                "Ordinary CONNECT requires an :authority header containing "
+                f"a host and port, got {authority_header_val!r}"
+            )
+            raise ProtocolError(msg)
 
     # If we receive both headers, they should definitely match.
     if authority_present and host_present and authority_header_val != host_header_val:
