@@ -6,6 +6,7 @@ from __future__ import annotations
 import random
 
 import hyperframe
+import hyperframe.frame
 import pytest
 from hpack import HeaderTuple
 from hypothesis import HealthCheck, given, settings
@@ -1730,7 +1731,7 @@ class TestBasicServer:
         with pytest.raises(h2.exceptions.ProtocolError):
             c.send_headers(1, trailers)
 
-    @pytest.mark.parametrize("frame_id", range(12, 256))
+    @pytest.mark.parametrize("frame_id", range(17, 256))
     def test_unknown_frames_are_ignored(self, frame_factory, frame_id) -> None:
         c = h2.connection.H2Connection(config=self.server_config)
         c.receive_data(frame_factory.preamble())
