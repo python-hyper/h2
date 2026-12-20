@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import collections
 import enum
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterable, Iterator, MutableMapping
 
 from hyperframe.frame import SettingsFrame
 
@@ -159,11 +159,16 @@ class Settings(MutableMapping[SettingCodes | int, int]):
 
         :returns: A dict of {setting: ChangedSetting} that were applied.
         """
+        return self._acknowledge(self._settings)
+
+    def _acknowledge(self, keys: Iterable[SettingCodes | int]) -> dict[SettingCodes | int, ChangedSetting]:
+        """Advance only the settings carried in the acknowledged frame."""
         changed_settings: dict[SettingCodes | int, ChangedSetting] = {}
 
         # If there is more than one setting in the list, we have a setting
         # value outstanding. Update them.
-        for k, v in self._settings.items():
+        for k in keys:
+            v = self._settings[k]
             if len(v) > 1:
                 old_setting = v.popleft()
                 new_setting = v[0]
