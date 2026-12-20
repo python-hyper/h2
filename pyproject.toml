@@ -180,11 +180,11 @@ env_list = [ "py311", "py312", "py313", "py314", "py315", "lint", "docs", "packa
 
 [tool.tox.gh-actions]
 python = """
-  3.11: py311, h2spec, lint, packaging
+  3.11: py311
   3.12: py312
-  3.13: py313, docs
+  3.13: py313
   3.14: py314
-  3.15: py315
+  3.15: py315, lint, docs, packaging, h2spec
 """
 
 [tool.tox.env_run_base]
