@@ -204,7 +204,7 @@ class TestPriority:
         """
         c = h2.connection.H2Connection()
         c.initiate_connection()
-        c.receive_data(frame_factory.preamble())
+        c.receive_data(frame_factory.build_settings_frame({}).serialize())
         c.send_headers(
             headers=request_headers,
             stream_id=3,
@@ -229,7 +229,7 @@ class TestPriority:
         """
         c = h2.connection.H2Connection()
         c.initiate_connection()
-        c.receive_data(frame_factory.preamble())
+        c.receive_data(frame_factory.build_settings_frame({}).serialize())
         c.clear_outbound_data_buffer()
 
         with pytest.raises(h2.exceptions.ProtocolError):

@@ -135,13 +135,16 @@ class FrameBuffer:
             msg = f"Received frame with invalid header: {err!s}"
             raise ProtocolError(msg) from err
 
+        # Confirm the frame has an appropriate length. Do this as soon as the
+        # frame header is available, rather than after the whole body has
+        # arrived: otherwise a peer can make us buffer up to 16MiB per
+        # connection for a frame we are going to reject anyway.
+        self._validate_frame_length(length)
+
         # Next, check that we have enough length to parse the frame body. If
         # not, bail, leaving the frame header data in the buffer for next time.
         if len(self._data) < length + 9:
             raise StopIteration
-
-        # Confirm the frame has an appropriate length.
-        self._validate_frame_length(length)
 
         # Try to parse the frame body
         try:
