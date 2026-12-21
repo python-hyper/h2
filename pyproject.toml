@@ -44,9 +44,9 @@ classifiers = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/python-hyper/h2/"
-"Bug Reports" = "https://github.com/python-hyper/h2/issues"
-"Source" = "https://github.com/python-hyper/h2/"
+"Homepage"      = "https://github.com/python-hyper/h2/"
+"Bug Reports"   = "https://github.com/python-hyper/h2/issues"
+"Source"        = "https://github.com/python-hyper/h2/"
 "Documentation" = "https://python-hyper.org/"
 
 [dependency-groups]
