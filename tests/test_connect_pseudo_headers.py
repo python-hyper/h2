@@ -114,6 +114,15 @@ def test_non_connect_still_requires_scheme_and_path() -> None:
         [(b":method", b"CONNECT"), (b":authority", b"example.com:abc")],
         [(b":method", b"CONNECT"), (b":authority", b":443")],
         [(b":method", b"CONNECT"), (b":authority", b"[::1]")],
+        # An empty :protocol is not extended CONNECT, so the portless
+        # :authority is still invalid ordinary CONNECT.
+        [
+            (b":method", b"CONNECT"),
+            (b":protocol", b""),
+            (b":scheme", b"https"),
+            (b":path", b"/chat"),
+            (b":authority", b"example.com"),
+        ],
     ],
 )
 def test_ordinary_connect_requires_authority_host_and_port(headers) -> None:

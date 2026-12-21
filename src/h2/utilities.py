@@ -485,7 +485,8 @@ def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Head
         elif header[0] == b":method":
             method = header[1]
         elif header[0] == b":protocol":
-            is_extended_connect = True
+            # An empty :protocol does not make this an extended CONNECT.
+            is_extended_connect = is_extended_connect or bool(header[1])
         elif header[0] == b"host":
             if host_header_val is not None:
                 msg = "Request header block has multiple Host headers."
