@@ -25,6 +25,16 @@ SAMPLE_SETTINGS = {
 }
 
 
+def build_raw_frame(frame_type: int, flags: int, stream_id: int, payload: bytes) -> bytes:
+    """Build a frame without hyperframe's serialization validation."""
+    header = (
+        len(payload).to_bytes(3, "big")
+        + bytes((frame_type, flags))
+        + stream_id.to_bytes(4, "big")
+    )
+    return header + payload
+
+
 class FrameFactory:
     """
     A class containing lots of helper methods and state to build frames. This

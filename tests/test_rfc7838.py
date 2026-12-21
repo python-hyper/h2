@@ -9,6 +9,7 @@ import h2.config
 import h2.connection
 import h2.events
 import h2.exceptions
+from tests.helpers import build_raw_frame
 
 
 class TestRFC7838Client:
@@ -57,21 +58,23 @@ class TestRFC7838Client:
         # No data gets sent.
         assert not c.data_to_send()
 
-    def test_receiving_altsvc_stream_zero_no_origin(self, frame_factory) -> None:
+    def test_ignoring_altsvc_stream_zero_without_origin(self, frame_factory) -> None:
         """
-        An ALTSVC frame received on stream zero without an origin field is
-        ignored.
+        An ALTSVC frame on stream zero without an origin is ignored.
         """
         c = h2.connection.H2Connection()
         c.initiate_connection()
         c.clear_outbound_data_buffer()
 
-        f = frame_factory.build_alt_svc_frame(
+        frame = frame_factory.build_alt_svc_frame(
             stream_id=0, origin=b"", field=b'h2=":8000"; ma=60',
         )
-        events = c.receive_data(f.serialize())
+        assert c._receive_alt_svc_frame(frame) == ([], [])
 
-        assert not events
+        payload = b"\x00\x00" + b'h2=":8000"; ma=60'
+        data = build_raw_frame(0x0A, 0, 0, payload)
+
+        assert not c.receive_data(data)
         assert not c.data_to_send()
 
     @pytest.mark.parametrize("request_headers", [example_request_headers, example_request_headers_bytes])
@@ -101,22 +104,25 @@ class TestRFC7838Client:
         assert not c.data_to_send()
 
     @pytest.mark.parametrize("request_headers", [example_request_headers, example_request_headers_bytes])
-    def test_receiving_altsvc_on_stream_with_origin(self, frame_factory, request_headers) -> None:
+    def test_ignoring_altsvc_on_stream_with_origin(self, frame_factory, request_headers) -> None:
         """
-        An ALTSVC frame received on a stream with an origin field present gets
-        ignored.
+        An ALTSVC frame on a stream with an origin is ignored.
         """
         c = h2.connection.H2Connection()
         c.initiate_connection()
         c.send_headers(stream_id=1, headers=request_headers)
         c.clear_outbound_data_buffer()
 
-        f = frame_factory.build_alt_svc_frame(
-            stream_id=1, origin=b"example.com", field=b'h2=":8000"; ma=60',
+        origin = b"example.com"
+        frame = frame_factory.build_alt_svc_frame(
+            stream_id=1, origin=origin, field=b'h2=":8000"; ma=60',
         )
-        events = c.receive_data(f.serialize())
+        assert c.streams[1].receive_alt_svc(frame) == ([], [])
 
-        assert len(events) == 0
+        payload = len(origin).to_bytes(2, "big") + origin + b'h2=":8000"; ma=60'
+        data = build_raw_frame(0x0A, 0, 1, payload)
+
+        assert not c.receive_data(data)
         assert not c.data_to_send()
 
     def test_receiving_altsvc_on_stream_not_yet_opened(self, frame_factory) -> None:
