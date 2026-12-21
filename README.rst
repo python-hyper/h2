@@ -5,15 +5,9 @@ h2: HTTP/2 Protocol Stack
 .. image:: https://github.com/python-hyper/h2/workflows/CI/badge.svg
     :target: https://github.com/python-hyper/h2/actions
     :alt: Build Status
-.. image:: https://codecov.io/gh/python-hyper/h2/branch/master/graph/badge.svg
-    :target: https://codecov.io/gh/python-hyper/h2
-    :alt: Code Coverage
 .. image:: https://readthedocs.org/projects/h2/badge/?version=latest
     :target: https://h2.readthedocs.io/en/latest/
     :alt: Documentation Status
-.. image:: https://img.shields.io/badge/chat-join_now-brightgreen.svg
-    :target: https://gitter.im/python-hyper/community
-    :alt: Chat community
 
 .. image:: https://raw.github.com/python-hyper/documentation/master/source/logo/hyper-black-bg-white.png
 
@@ -55,9 +49,9 @@ Documentation is available at https://h2.readthedocs.io .
 Contributing
 ============
 
-``h2`` welcomes contributions from anyone! Unlike many other projects we
-are happy to accept cosmetic contributions and small contributions, in addition
-to large feature requests and changes.
+We welcome contributions from anyone! Unlike many other projects we are happy to
+accept cosmetic contributions and small contributions, in addition to large
+feature requests and changes.
 
 Before you contribute (either by opening an issue or filing a pull request),
 please `read the contribution guidelines`_.
@@ -73,5 +67,8 @@ License
 Authors
 =======
 
-``h2`` was authored by Cory Benfield and is maintained
-by the members of `python-hyper <https://github.com/orgs/python-hyper/people>`_.
+``h2`` was created by Cory Benfield, is actively maintained by the
+`python-hyper`_ team, with contributions from others.
+
+.. _`python-hyper`: https://github.com/python-hyper
+.. _`python-hyper/h2`: https://github.com/python-hyper/h2
