@@ -1538,6 +1538,45 @@ class TestBasicServer:
                 request_headers=self.example_request_headers,
             )
 
+    def test_failed_push_stream_rolls_back_promised_stream(self, frame_factory) -> None:
+        """
+        If pushing a stream fails while validating or encoding the promised
+        request headers, the promised stream must not be left in ``streams``
+        and ``highest_outbound_stream_id`` must not be consumed.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+        f = frame_factory.build_headers_frame(self.example_request_headers)
+        c.receive_data(f.serialize())
+        c.clear_outbound_data_buffer()
+
+        invalid_push_headers = [
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":path", "/pushed"),
+        ]
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.push_stream(
+                stream_id=1,
+                promised_stream_id=2,
+                request_headers=invalid_push_headers,
+            )
+
+        assert 2 not in c.streams
+        assert c.highest_outbound_stream_id == 0
+        assert c.data_to_send() == b""
+
+        # The promised stream ID remains usable for a valid push.
+        c.push_stream(
+            stream_id=1,
+            promised_stream_id=2,
+            request_headers=self.example_request_headers,
+        )
+        assert 2 in c.streams
+        assert c.highest_outbound_stream_id == 2
+
     def test_settings_remote_change_header_table_size(self, frame_factory) -> None:
         """
         Acknowledging a remote HEADER_TABLE_SIZE settings change causes us to
