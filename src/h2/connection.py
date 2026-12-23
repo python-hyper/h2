@@ -1416,7 +1416,7 @@ class H2Connection:
             self._data_to_send = bytearray()
             return data
         data = bytes(self._data_to_send[:amount])
-        self._data_to_send = self._data_to_send[amount:]
+        del self._data_to_send[:amount]
         return data
 
     def clear_outbound_data_buffer(self) -> None:

@@ -657,6 +657,21 @@ class TestBasicClient:
         assert len(c.data_to_send(10)) == 0
         assert len(c.data_to_send()) == 0
 
+    def test_partial_reads_remove_data_in_place(self) -> None:
+        """
+        A partial read deletes the returned bytes from the outbound buffer and
+        does not copy the remainder.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        buffer = c._data_to_send
+        expected = bytes(buffer)
+
+        data = c.data_to_send(2)
+
+        assert c._data_to_send is buffer
+        assert data + bytes(buffer) == expected
+
     def test_we_can_update_settings(self, frame_factory) -> None:
         """
         Updating the settings emits a SETTINGS frame.
