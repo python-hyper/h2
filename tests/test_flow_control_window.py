@@ -115,6 +115,47 @@ class TestFlowControl:
         c._get_stream_by_id(1).outbound_flow_control_window = -100
         c.send_data(1, b"", end_stream=True)
 
+    def test_can_receive_zero_bytes_when_window_negative(self) -> None:
+        """
+        An empty END_STREAM DATA frame is accepted after our SETTINGS have made
+        the inbound flow control window negative.
+        """
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(config=self.server_config)
+        client.initiate_connection()
+        server.initiate_connection()
+        client.send_headers(1, self.example_request_headers)
+        server.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 100})
+        # The body leaves the client before it has seen the new SETTINGS.
+        client.send_data(1, b"a" * 1000)
+        server.receive_data(client.data_to_send())
+        client.receive_data(server.data_to_send())
+        server.receive_data(client.data_to_send())
+        assert server.remote_flow_control_window(1) == -900
+
+        client.end_stream(1)
+        events = server.receive_data(client.data_to_send())
+
+        assert any(isinstance(event, h2.events.StreamEnded) for event in events)
+        assert server.data_to_send() == b""
+
+    @pytest.mark.parametrize(("data", "pad_len"), [(b"a", 0), (b"", 1)])
+    def test_cannot_receive_flow_controlled_bytes_when_window_negative(self, frame_factory, data, pad_len) -> None:
+        """
+        A DATA frame that carries data or padding still raises FlowControlError
+        when the inbound flow control window is negative.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        headers = frame_factory.build_headers_frame(self.example_request_headers)
+        c.receive_data(headers.serialize() + frame_factory.build_data_frame(b"a" * 1000).serialize())
+        c.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 100})
+        c.receive_data(frame_factory.build_settings_frame({}, ack=True).serialize())
+
+        frame = frame_factory.build_data_frame(data, padding_len=pad_len)
+        with pytest.raises(h2.exceptions.FlowControlError):
+            c.receive_data(frame.serialize())
+
     def test_flow_control_is_limited_by_connection(self) -> None:
         """
         The flow control window is limited by the flow control of the
