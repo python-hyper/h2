@@ -6,7 +6,7 @@ h2: HTTP/2 Protocol Stack
     :target: https://github.com/python-hyper/h2/actions
     :alt: Build Status
 .. image:: https://readthedocs.org/projects/h2/badge/?version=latest
-    :target: https://h2.readthedocs.io/en/latest/
+    :target: https://python-hyper.org/projects/h2/
     :alt: Documentation Status
 
 .. image:: https://raw.github.com/python-hyper/documentation/master/source/logo/hyper-black-bg-white.png
@@ -35,16 +35,26 @@ about concurrency. Instead, it's a purely in-memory solution, defined in terms
 of data actions and HTTP/2 frames. This is one building block of a full Python
 HTTP implementation.
 
-To install it, just run:
+The primary references are:
 
-.. code-block:: console
+* `RFC 7540`_ - Hypertext Transfer Protocol Version 2
 
-    $ python -m pip install h2
+  - initial HTTP/2 specification, now obsoleted by RFC 9113
+
+* `RFC 9113`_ - HTTP/2
+
+  - updated version of RFC 7540, obsoleting it
+
+* `RFC 7541`_ - HPACK: Header Compression for HTTP/2
+
+.. _RFC 7540: https://datatracker.ietf.org/doc/html/rfc7540
+.. _RFC 7541: https://datatracker.ietf.org/doc/html/rfc7541
+.. _RFC 9113: https://datatracker.ietf.org/doc/html/rfc9113
 
 Documentation
 =============
 
-Documentation is available at https://h2.readthedocs.io .
+Documentation is available at https://python-hyper.org/projects/h2/ .
 
 Contributing
 ============
