@@ -66,6 +66,7 @@ dev
   ``OriginFrame`` and ``PriorityUpdateFrame`` introduced in ``hyperframe`` 6.2)
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
 - Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
+- An empty DATA frame received while the inbound flow control window is negative no longer raises ``FlowControlError``.
 
 4.4.1 (2026-08-03)
 ------------------
