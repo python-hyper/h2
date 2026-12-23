@@ -2161,3 +2161,13 @@ def sanity_check_data_frame(data_frame,
         assert "PADDED" not in data_frame.flags
 
     assert data_frame.pad_length == expected_data_frame_pad_length
+
+
+def test_increment_flow_control_window_unknown_stream() -> None:
+    c = h2.connection.H2Connection(
+        config=h2.config.H2Configuration(client_side=True),
+    )
+    c.initiate_connection()
+
+    with pytest.raises(h2.exceptions.NoSuchStreamError):
+        c.increment_flow_control_window(10, stream_id=999)
