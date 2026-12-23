@@ -661,6 +661,35 @@ class TestFilter:
             headers, hdr_validation_flags,
         ))
 
+    @pytest.mark.parametrize("validation_function", validation_functions)
+    @pytest.mark.parametrize(
+        "hdr_validation_flags", hdr_validation_request_headers_no_trailer,
+    )
+    @pytest.mark.parametrize(
+        ("authority", "host"),
+        [
+            (b"example.com", b"EXAMPLE.COM"),
+            (b"Example.com:8443", b"example.com:8443"),
+        ],
+    )
+    def test_authority_host_headers_differing_in_case(self,
+                                                      validation_function,
+                                                      hdr_validation_flags,
+                                                      authority,
+                                                      host) -> None:
+        """
+        :authority and Host headers that differ only in case match, and pass
+        through unchanged.
+        """
+        headers = [
+            (b":authority", authority),
+            (b":path", b"/"),
+            (b":scheme", b"https"),
+            (b":method", b"GET"),
+            (b"host", host),
+        ]
+        assert headers == list(validation_function(headers, hdr_validation_flags))
+
     @pytest.mark.parametrize(
         "hdr_validation_flags", hdr_validation_response_headers,
     )
