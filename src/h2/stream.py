@@ -1364,6 +1364,12 @@ class H2Stream:
             self._expected_content_length = 0
             return
 
+        # RFC 9110 section 9.3.6: a client ignores Content-Length in a 2xx
+        # response to CONNECT.
+        if self.request_method == b"CONNECT" and any(n == b":status" and v.startswith(b"2") for n, v in headers):
+            self._expected_content_length = None
+            return
+
         content_length = None
 
         for n, v in headers:

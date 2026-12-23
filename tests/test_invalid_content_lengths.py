@@ -44,6 +44,17 @@ class TestInvalidContentLengths:
         ("server", "fake-serv/0.1.0"),
     ]
     server_config = h2.config.H2Configuration(client_side=False)
+    connect_request_headers = [
+        (":method", "CONNECT"),
+        (":authority", "example.com:443"),
+    ]
+    extended_connect_request_headers = [
+        (":method", "CONNECT"),
+        (":protocol", "websocket"),
+        (":scheme", "https"),
+        (":path", "/chat"),
+        (":authority", "example.com"),
+    ]
 
     @pytest.mark.parametrize(
         "request_headers",
@@ -255,3 +266,34 @@ class TestInvalidContentLengths:
             error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
         )
         assert c.data_to_send() == expected_frame.serialize()
+
+    @pytest.mark.parametrize("request_headers", [connect_request_headers, extended_connect_request_headers])
+    @pytest.mark.parametrize("content_length", ["0", "invalid"])
+    def test_content_length_ignored_in_successful_connect_response(self, frame_factory, request_headers, content_length) -> None:
+        """
+        A client ignores content-length in a 2xx response to CONNECT and
+        receives the tunnelled data.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, request_headers)
+
+        headers = frame_factory.build_headers_frame([(":status", "200"), ("content-length", content_length)])
+        data = frame_factory.build_data_frame(b"tunnel")
+        events = c.receive_data(headers.serialize() + data.serialize())
+
+        assert [event.data for event in events if isinstance(event, h2.events.DataReceived)] == [b"tunnel"]
+
+    def test_content_length_checked_in_failed_connect_response(self, frame_factory) -> None:
+        """
+        A response to CONNECT that is not 2xx has a body, so its content-length
+        is enforced.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.connect_request_headers)
+
+        headers = frame_factory.build_headers_frame([(":status", "403"), ("content-length", "0")])
+        data = frame_factory.build_data_frame(b"tunnel")
+        with pytest.raises(h2.exceptions.InvalidBodyLengthError):
+            c.receive_data(headers.serialize() + data.serialize())
