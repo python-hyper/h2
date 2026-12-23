@@ -1918,7 +1918,11 @@ class H2Connection:
         transition the state of the stream, so we need to pass it to the
         appropriate stream.
         """
-        stream = self._get_stream_by_id(frame.stream_id)
+        try:
+            stream = self._get_stream_by_id(frame.stream_id)
+        except StreamClosedError as e:
+            msg = f"Unexpected CONTINUATION frame on closed stream {frame.stream_id}"
+            raise ProtocolError(msg) from e
         stream.receive_continuation()
         msg = "Should not be reachable"  # pragma: no cover
         raise AssertionError(msg)  # pragma: no cover

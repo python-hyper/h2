@@ -202,6 +202,47 @@ class TestInvalidFrameSequences:
         )
         assert c.data_to_send() == expected_frame.serialize()
 
+    @pytest.mark.parametrize("close_by_reset", [True, False])
+    def test_unexpected_continuation_on_evicted_closed_stream(self, frame_factory, close_by_reset: bool) -> None:
+        """
+        Naked CONTINUATION frames received on closed streams that have already
+        been evicted into ``_closed_streams`` must still trigger a connection
+        error of type PROTOCOL_ERROR (RFC 9113 Section 6.10).
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+
+        f = frame_factory.build_headers_frame(
+            self.example_request_headers,
+            flags=["END_STREAM"],
+        )
+        c.receive_data(f.serialize())
+        if close_by_reset:
+            c.reset_stream(1, error_code=h2.errors.ErrorCodes.CANCEL)
+        else:
+            c.send_headers(1, self.example_response_headers, end_stream=True)
+        c.clear_outbound_data_buffer()
+
+        # Evict the closed stream from c.streams into c._closed_streams.
+        assert c.open_inbound_streams == 0
+        assert 1 not in c.streams
+        assert 1 in c._closed_streams
+
+        bad_frame = frame_factory.build_continuation_frame(
+            header_block=b"hello",
+        )
+
+        with pytest.raises(h2.exceptions.ProtocolError) as exc_info:
+            c.receive_data(bad_frame.serialize())
+
+        assert exc_info.value.error_code == h2.errors.ErrorCodes.PROTOCOL_ERROR
+        expected_frame = frame_factory.build_goaway_frame(
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+            last_stream_id=1,
+        )
+        assert c.data_to_send() == expected_frame.serialize()
+
     @pytest.mark.parametrize("request_headers", [example_request_headers, example_request_headers_bytes])
     def test_prevent_continuation_dos(self, frame_factory, request_headers) -> None:
         """
