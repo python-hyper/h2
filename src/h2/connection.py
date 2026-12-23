@@ -1372,6 +1372,14 @@ class H2Connection:
             msg = "Cannot acknowledge negative data"
             raise ValueError(msg)
 
+        try:
+            stream = self._get_stream_by_id(stream_id)
+        except StreamClosedError:
+            # The stream is already gone. We're not worried about incrementing
+            # the stream window in this case, though the connection window still
+            # needs to account for the processed bytes.
+            stream = None
+
         frames: list[Frame] = []
 
         conn_manager = self._inbound_flow_control_window_manager
@@ -1381,18 +1389,11 @@ class H2Connection:
             f.window_increment = conn_increment
             frames.append(f)
 
-        try:
-            stream = self._get_stream_by_id(stream_id)
-        except StreamClosedError:
-            # The stream is already gone. We're not worried about incrementing
-            # the window in this case.
-            pass
-        else:
-            # No point incrementing the windows of closed streams.
-            if stream.open:
-                frames.extend(
-                    stream.acknowledge_received_data(acknowledged_size),
-                )
+        # No point incrementing the windows of closed streams.
+        if stream is not None and stream.open:
+            frames.extend(
+                stream.acknowledge_received_data(acknowledged_size),
+            )
 
         self._prepare_for_sending(frames)
 
