@@ -18,6 +18,7 @@ dev
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 - Pass the negotiated ``max_outbound_frame_size`` to ``Frame.serialize()`` so oversized frames are rejected before queuing.
 - Invalid ALTSVC frame stream/origin combinations are now ignored in accordance with RFC 7838 section 4.
+- Performance improvement: ``data_to_send(amount)`` removes the returned bytes in place from the outbound buffer.
 
 4.4.1 (2026-08-03)
 ------------------
