@@ -1137,14 +1137,20 @@ class H2Connection:
             msg = "Cannot recursively push streams."
             raise ProtocolError(msg)
 
+        previous_highest_outbound_stream_id = self.highest_outbound_stream_id
         new_stream = self._begin_new_stream(
             promised_stream_id, AllowedStreamIDs.EVEN,
         )
         self.streams[promised_stream_id] = new_stream
 
-        frames = stream.push_stream_in_band(
-            promised_stream_id, request_headers, self.encoder,
-        )
+        try:
+            frames = stream.push_stream_in_band(
+                promised_stream_id, request_headers, self.encoder,
+            )
+        except Exception:
+            self.streams.pop(promised_stream_id, None)
+            self.highest_outbound_stream_id = previous_highest_outbound_stream_id
+            raise
         new_frames = new_stream.locally_pushed()
         self._prepare_for_sending(frames + new_frames)
 
