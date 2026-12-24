@@ -14,7 +14,7 @@ import binascii
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .settings import ChangedSetting, SettingCodes, Settings, _setting_code_from_int
+from .settings import ChangedSetting, SettingCodes, Settings, setting_code_from_int
 
 if TYPE_CHECKING:  # pragma: no cover
     from hpack.struct import Header
@@ -391,7 +391,7 @@ class RemoteSettingsChanged(Event):
         """
         e = cls()
         for setting, new_value in new_settings.items():
-            s = _setting_code_from_int(setting)
+            s = setting_code_from_int(setting)
             original_value = old_settings.get(s)
             change = ChangedSetting(s, original_value, new_value)
             e.changed_settings[s] = change
