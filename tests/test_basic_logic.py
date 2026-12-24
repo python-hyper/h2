@@ -1998,3 +1998,17 @@ def sanity_check_data_frame(data_frame,
         assert "PADDED" not in data_frame.flags
 
     assert data_frame.pad_length == expected_data_frame_pad_length
+
+
+def test_acknowledge_received_data_unknown_stream_preserves_conn_window() -> None:
+    c = h2.connection.H2Connection(
+        config=h2.config.H2Configuration(client_side=True),
+    )
+    c.initiate_connection()
+    c._inbound_flow_control_window_manager.process_bytes(100)
+    before = c._inbound_flow_control_window_manager._bytes_processed
+
+    with pytest.raises(h2.exceptions.NoSuchStreamError):
+        c.acknowledge_received_data(50, stream_id=999)
+
+    assert c._inbound_flow_control_window_manager._bytes_processed == before
