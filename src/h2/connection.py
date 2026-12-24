@@ -671,6 +671,8 @@ class H2Connection:
             "Upgrade connection. Current settings: %s", self.local_settings,
         )
 
+        self._check_graceful_shutdown(1)
+
         frame_data = None
         # Begin by getting the preamble in place.
         self.initiate_connection()
