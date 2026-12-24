@@ -401,6 +401,33 @@ class TestGracefulGoAwayEdges:
         c.send_headers(1, self.response_headers, end_stream=True)
         assert c.data_to_send()
 
+    def test_initiate_upgrade_connection_refused_during_graceful_shutdown(
+        self, frame_factory,
+    ) -> None:
+        """
+        A client that received a graceful GOAWAY while still IDLE cannot open
+        stream 1 via initiate_upgrade_connection(), and no preamble or SETTINGS
+        frame is queued.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+        c.receive_data(frame_factory.build_goaway_frame(last_stream_id=0).serialize())
+        assert c.is_in_graceful_shutdown
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.initiate_upgrade_connection()
+        assert c.is_in_graceful_shutdown
+        assert 1 not in c.streams
+        assert not c.data_to_send()
+
+        ping = frame_factory.build_ping_frame(b"\x08" * 8)
+        events = c.receive_data(ping.serialize())
+        assert [type(e) for e in events] == [h2.events.PingReceived]
+        assert c.data_to_send() == frame_factory.build_ping_frame(
+            b"\x08" * 8, flags=["ACK"],
+        ).serialize()
+
     def test_push_promise_received_during_graceful_shutdown(self, frame_factory) -> None:
         """
         The sender of a GOAWAY may still push on an open request; only the
