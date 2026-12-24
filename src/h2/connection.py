@@ -59,7 +59,7 @@ from .exceptions import (
     TooManyStreamsError,
 )
 from .frame_buffer import FrameBuffer
-from .settings import ChangedSetting, SettingCodes, Settings
+from .settings import ChangedSetting, SettingCodes, Settings, setting_code_from_int
 from .stream import H2Stream, StreamClosedBy, StreamState
 from .utilities import (
     SizeLimitDict,
@@ -2007,10 +2007,27 @@ class H2Connection:
             events.append(ack_event)
             return [], events
 
-        # Add the new settings.
+        # RFC 9113 section 6.5.2: An endpoint that receives a SETTINGS frame with
+        # any unknown or unsupported identifier MUST ignore that setting.
+
+        # RFC 9113 section 6.5.3: Unsupported settings MUST be ignored.
+
+        # RFC 9113 section 10.5: The SETTINGS frame might also be abused to cause
+        # a peer to expend additional processing time. This might be done by
+        # pointlessly changing settings, sending multiple undefined settings, or
+        # changing the same setting multiple times in the same frame.
+
         for setting, value in frame.settings.items():
             self.remote_settings.validate_received_setting(setting, value)
-        self.remote_settings.update(frame.settings)
+
+        # Add the new settings - but only the ones we know about.
+        # After parsing the frame, we already get a coalesced version with only a
+        # single value remaining per code. The last one wins.
+        self.remote_settings.update({
+            setting: value for setting, value in frame.settings.items()
+            if isinstance(setting_code_from_int(setting), SettingCodes)
+        })
+
         events.append(
             RemoteSettingsChanged.from_settings(
                 self.remote_settings, frame.settings,

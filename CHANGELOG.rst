@@ -64,6 +64,7 @@ dev
 - Dispatch unhandled ``hyperframe`` extension frame subclasses (such as
   ``OriginFrame`` and ``PriorityUpdateFrame`` introduced in ``hyperframe`` 6.2)
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
+- Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
 
 4.4.1 (2026-08-03)
 ------------------

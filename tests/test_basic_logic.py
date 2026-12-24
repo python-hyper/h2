@@ -2101,6 +2101,26 @@ class TestBasicServer:
         assert isinstance(event, h2.events.ConnectionTerminated)
         assert event.additional_data == additional_data
 
+    def test_unknown_settings_are_not_stored(self, frame_factory) -> None:
+        """
+        Unknown settings are reported in the event but not kept.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        stored = len(c.remote_settings)
+
+        for first in (100, 110):
+            f = frame_factory.build_settings_frame(
+                dict.fromkeys(range(first, first + 10), 1),
+            )
+            events = c.receive_data(f.serialize())
+            assert isinstance(events[0], h2.events.RemoteSettingsChanged)
+            assert len(events[0].changed_settings) == 10
+            assert events[0].changed_settings[first].new_value == 1
+
+        assert len(c.remote_settings) == stored
+        assert 100 not in c.remote_settings
+
     def test_receiving_goaway_frame_with_unknown_error(self, frame_factory) -> None:
         """
         Receiving a GOAWAY frame with an unknown error code behaves exactly the
