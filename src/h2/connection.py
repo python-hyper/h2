@@ -60,7 +60,7 @@ from .exceptions import (
 )
 from .frame_buffer import FrameBuffer
 from .settings import ChangedSetting, SettingCodes, Settings
-from .stream import H2Stream, StreamClosedBy
+from .stream import H2Stream, StreamClosedBy, StreamState
 from .utilities import (
     SizeLimitDict,
     guard_increment_window,
@@ -1686,6 +1686,8 @@ class H2Connection:
             and not isinstance(frame, GoAwayFrame)
         ):
             return []
+        self._validate_reserved_stream_frame(frame)
+
         try:
             # Dispatch frames we explicitly handle; any other frame type
             # (ExtensionFrame or dedicated hyperframe extension subclasses such
@@ -1732,6 +1734,31 @@ class H2Connection:
             self._prepare_for_sending(frames)
 
         return events
+
+    def _validate_reserved_stream_frame(self, frame: Frame) -> None:
+        """Enforce RFC 9113 §5.1 for core stream frames in reserved states."""
+        # Extensions retain their own dispatch rules, and the frame buffer
+        # handles CONTINUATION before the completed header block reaches us.
+        if not isinstance(frame, (
+            DataFrame, HeadersFrame, PriorityFrame, PushPromiseFrame,
+            RstStreamFrame, WindowUpdateFrame,
+        )):
+            return
+
+        stream = self.streams.get(frame.stream_id)
+        if stream is None:
+            return
+
+        state = stream.state_machine.state
+        if (
+            state == StreamState.RESERVED_LOCAL
+            and not isinstance(frame, (RstStreamFrame, PriorityFrame, WindowUpdateFrame))
+        ) or (
+            state == StreamState.RESERVED_REMOTE
+            and not isinstance(frame, (HeadersFrame, RstStreamFrame, PriorityFrame))
+        ):
+            msg = f"Received {frame.__class__.__name__} on reserved stream"
+            raise ProtocolError(msg)
 
     def _terminate_connection(self, error_code: ErrorCodes) -> None:
         """
