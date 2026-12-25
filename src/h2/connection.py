@@ -113,6 +113,21 @@ class AllowedStreamIDs(IntEnum):
     ODD = 1
 
 
+# RFC 9113 Section 6.9.2: SETTINGS_INITIAL_WINDOW_SIZE applies to streams that
+# are not yet active (reserved in that direction) or have an active flow-control
+# window in that direction (open or half-closed in the opposite direction).
+_OUTBOUND_FLOW_CONTROL_STATES = frozenset({
+    StreamState.OPEN,
+    StreamState.HALF_CLOSED_REMOTE,
+    StreamState.RESERVED_LOCAL,
+})
+_INBOUND_FLOW_CONTROL_STATES = frozenset({
+    StreamState.OPEN,
+    StreamState.HALF_CLOSED_LOCAL,
+    StreamState.RESERVED_REMOTE,
+})
+
+
 class H2ConnectionStateMachine:
     """
     A single HTTP/2 connection state machine.
@@ -1618,10 +1633,11 @@ class H2Connection:
         delta = new_value - (old_value or 0)
 
         for stream in self.streams.values():
-            stream.outbound_flow_control_window = guard_increment_window(
-                stream.outbound_flow_control_window,
-                delta,
-            )
+            if stream.state_machine.state in _OUTBOUND_FLOW_CONTROL_STATES:
+                stream.outbound_flow_control_window = guard_increment_window(
+                    stream.outbound_flow_control_window,
+                    delta,
+                )
 
     def _inbound_flow_control_change_from_settings(self, old_value: int | None, new_value: int) -> None:
         """
@@ -1634,7 +1650,8 @@ class H2Connection:
         delta = new_value - (old_value or 0)
 
         for stream in self.streams.values():
-            stream._inbound_flow_control_change_from_settings(delta)
+            if stream.state_machine.state in _INBOUND_FLOW_CONTROL_STATES:
+                stream._inbound_flow_control_change_from_settings(delta)
 
     def receive_data(self, data: Buffer) -> list[Event]:
         """

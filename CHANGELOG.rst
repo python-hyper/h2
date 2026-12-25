@@ -45,6 +45,9 @@ dev
 - Dispatch unhandled ``hyperframe`` extension frame subclasses (such as
   ``OriginFrame`` and ``PriorityUpdateFrame`` introduced in ``hyperframe`` 6.2)
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
+- Only adjust streams with active or pending flow-control windows when
+  ``SETTINGS_INITIAL_WINDOW_SIZE`` changes (RFC 9113 section 6.9.2), avoiding
+  spurious ``FlowControlError`` on closed or half-closed streams.
 
 4.4.1 (2026-08-03)
 ------------------
