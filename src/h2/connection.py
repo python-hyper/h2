@@ -604,9 +604,9 @@ class H2Connection:
             config=self.config,
             inbound_window_size=self.local_settings.initial_window_size,
             outbound_window_size=self.remote_settings.initial_window_size,
+            max_outbound_frame_size=self.max_outbound_frame_size,
         )
         self.config.logger.debug("Stream ID %d created", stream_id)
-        s.max_outbound_frame_size = self.max_outbound_frame_size
 
         self.streams[stream_id] = s
         self.config.logger.debug("Current streams: %s", self.streams.keys())

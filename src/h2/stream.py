@@ -774,10 +774,11 @@ class H2Stream:
                  stream_id: int,
                  config: H2Configuration,
                  inbound_window_size: int,
-                 outbound_window_size: int) -> None:
+                 outbound_window_size: int,
+                 max_outbound_frame_size: int) -> None:
         self.state_machine = H2StreamStateMachine(stream_id)
         self.stream_id = stream_id
-        self.max_outbound_frame_size: int | None = None
+        self.max_outbound_frame_size = max_outbound_frame_size
         self.request_method: bytes | None = None
 
         # The current value of the outbound stream flow control window
@@ -1315,7 +1316,7 @@ class H2Stream:
         # Slice into blocks of max_outbound_frame_size. A HEADERS frame with
         # priority carries a 4-byte depends_on/exclusive value and a 1-byte
         # weight inside its payload, so those bytes must fit in its block too.
-        frame_size = self.max_outbound_frame_size or 0
+        frame_size = self.max_outbound_frame_size
         reserved_bytes = 5 if priority_present else 0
         first_frame_size = frame_size - reserved_bytes
         header_blocks = [encoded_headers[0:first_frame_size]]
