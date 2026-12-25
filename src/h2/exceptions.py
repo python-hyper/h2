@@ -18,6 +18,12 @@ class H2Error(Exception):
 class ProtocolError(H2Error):
     """
     An action was attempted in violation of the HTTP/2 protocol.
+
+    This exception, or any subclass of it, is a connection error: h2 does not
+    distinguish between stream errors and connection errors here. The
+    connection is not in a recoverable state afterwards, so do not keep using
+    the :class:`H2Connection <h2.connection.H2Connection>` that raised it, for
+    any stream. See :ref:`handling-protocol-errors`.
     """
 
     #: The error code corresponds to this kind of Protocol Error.
