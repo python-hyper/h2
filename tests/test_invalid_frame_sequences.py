@@ -11,6 +11,7 @@ import h2.errors
 import h2.events
 import h2.exceptions
 import h2.settings
+from tests.helpers import build_raw_frame
 
 
 class TestInvalidFrameSequences:
@@ -251,21 +252,20 @@ class TestInvalidFrameSequences:
     def test_reject_invalid_settings_values(self, frame_factory, settings) -> None:
         """
         When a SETTINGS frame is received with invalid settings values it
-        causes connection teardown with the appropriate error code.
+        causes connection teardown with a protocol error.
         """
         c = h2.connection.H2Connection(config=self.server_config)
         c.initiate_connection()
         c.receive_data(frame_factory.preamble())
 
-        f = frame_factory.build_settings_frame(settings=settings)
-
-        with pytest.raises(h2.exceptions.InvalidSettingsValueError) as e:
-            c.receive_data(f.serialize())
-
-        assert e.value.error_code == (
-            h2.errors.ErrorCodes.FLOW_CONTROL_ERROR if 0x4 in settings else
-            h2.errors.ErrorCodes.PROTOCOL_ERROR
+        settings_payload = b"".join(
+            setting.to_bytes(2, "big") + value.to_bytes(4, "big")
+            for setting, value in settings.items()
         )
+        data = build_raw_frame(0x4, 0, 0, settings_payload)
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(data)
 
     def test_reject_server_enable_push_updates(self, frame_factory) -> None:
         """

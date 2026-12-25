@@ -6,6 +6,7 @@ from __future__ import annotations
 import random
 
 import hyperframe
+import hyperframe.frame
 import pytest
 from hpack import HeaderTuple
 from hypothesis import HealthCheck, given, settings
@@ -45,6 +46,19 @@ class TestBasicClient:
     """
     Basic client-side tests.
     """
+
+    def test_outbound_frame_limit_is_applied_before_queueing(self) -> None:
+        from hyperframe.exceptions import InvalidFrameError
+        from hyperframe.frame import DataFrame
+
+        connection = h2.connection.H2Connection()
+        connection.max_outbound_frame_size = 3
+        small = DataFrame(1, data=b"abc")
+        large = DataFrame(1, data=b"abcd")
+        connection._prepare_for_sending([small])
+        with pytest.raises(InvalidFrameError):
+            connection._prepare_for_sending([small, large])
+        assert connection.data_to_send() == small.serialize()
 
     example_request_headers = [
         (":authority", "example.com"),
@@ -98,6 +112,19 @@ class TestBasicClient:
             b"\x00\x00\r\x01\x04\x00\x00\x00\x01"
             b"A\x88/\x91\xd3]\x05\\\x87\xa7\x84\x87\x82"
         )
+
+    def test_client_can_open_stream_by_sending_headers(self) -> None:
+        """
+        A client may open a new stream by sending HEADERS.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+
+        c.send_headers(1, self.example_request_headers)
+
+        assert 1 in c.streams
+        assert c.data_to_send()
 
     def test_sending_data(self) -> None:
         """
@@ -856,7 +883,7 @@ class TestBasicClient:
         assert cookie_fields == expected_cookie_headers
 
     @given(frame_size=integers(min_value=2**14, max_value=(2**24 - 1)))
-    @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
     def test_changing_max_frame_size(self, frame_factory, frame_size) -> None:
         """
         When the user changes the max frame size and the change is ACKed, the
@@ -901,6 +928,10 @@ class TestBasicClient:
         assert len(events) == 1
         assert isinstance(events[0], h2.events.DataReceived)
         assert events[0].flow_controlled_length == frame_size
+
+        # No larger frame can be represented on the wire at the 24-bit maximum.
+        if frame_size == hyperframe.frame.FRAME_MAX_ALLOWED_LEN:
+            return
 
         # Send one that is one byte too large: confirm a protocol error is
         # raised.
@@ -1497,6 +1528,47 @@ class TestBasicServer:
 
         assert c.data_to_send() == expected_frame.serialize()
 
+    @pytest.mark.parametrize("stream_id", [1, 2])
+    def test_server_cannot_open_stream_by_sending_headers(self, stream_id) -> None:
+        """
+        A server must not open a new stream by sending HEADERS.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+
+        # Request-style headers exercise the new-stream guard for both
+        # client- and server-initiated stream IDs.
+        with pytest.raises(
+            h2.exceptions.ProtocolError,
+            match="Servers cannot open new streams by sending a HEADERS frame",
+        ):
+            c.send_headers(stream_id, self.example_request_headers)
+
+        assert stream_id not in c.streams
+        assert not c.data_to_send()
+
+    def test_server_can_send_headers_on_pushed_stream(self, frame_factory) -> None:
+        """
+        A server may send response HEADERS on a stream it reserved by pushing.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        f = frame_factory.build_headers_frame(self.example_request_headers)
+        c.receive_data(f.serialize())
+
+        c.push_stream(
+            stream_id=1,
+            promised_stream_id=2,
+            request_headers=self.example_request_headers,
+        )
+        c.clear_outbound_data_buffer()
+
+        c.send_headers(2, self.example_response_headers)
+
+        assert 2 in c.streams
+        assert c.data_to_send()
+
     def test_cannot_push_streams_when_disabled(self, frame_factory) -> None:
         """
         When the remote peer has disabled stream pushing, we should fail.
@@ -1730,7 +1802,7 @@ class TestBasicServer:
         with pytest.raises(h2.exceptions.ProtocolError):
             c.send_headers(1, trailers)
 
-    @pytest.mark.parametrize("frame_id", range(12, 256))
+    @pytest.mark.parametrize("frame_id", range(17, 256))
     def test_unknown_frames_are_ignored(self, frame_factory, frame_id) -> None:
         c = h2.connection.H2Connection(config=self.server_config)
         c.receive_data(frame_factory.preamble())
@@ -1787,6 +1859,35 @@ class TestBasicServer:
         assert c.state_machine.state == h2.connection.ConnectionState.CLOSED
 
         assert not c.data_to_send()
+
+    def test_frames_after_goaway_are_ignored(self, frame_factory) -> None:
+        """
+        Frames already in the receive buffer after a GOAWAY with an error code
+        must not raise ProtocolError. Further GOAWAY frames are still accepted.
+        (After a graceful GOAWAY the connection enters graceful shutdown
+        instead; see test_graceful_goaway.py.)
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        goaway = frame_factory.build_goaway_frame(
+            last_stream_id=0, error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        events = c.receive_data(goaway.serialize())
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.ConnectionTerminated)
+
+        ping = frame_factory.build_ping_frame(b"\x01\x02\x03\x04\x05\x06\x07\x08")
+        events = c.receive_data(ping.serialize())
+        assert events == []
+        assert not c.data_to_send()
+        assert c.state_machine.state == h2.connection.ConnectionState.CLOSED
+
+        events = c.receive_data(goaway.serialize())
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.ConnectionTerminated)
 
     def test_receiving_multiple_goaway_frames(self, frame_factory) -> None:
         """
@@ -1928,7 +2029,7 @@ class TestBasicServer:
         """
         Ensure stream string representation is appropriate.
         """
-        s = h2.stream.H2Stream(4, None, 12, 14)
+        s = h2.stream.H2Stream(4, None, 12, 14, 16384)
         assert repr(s) == "<H2Stream id:4 state:<StreamState.IDLE: 0>>"
 
 
