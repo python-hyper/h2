@@ -1316,6 +1316,7 @@ class H2Stream:
         # Slice into blocks of max_outbound_frame_size. A HEADERS frame with
         # priority carries a 4-byte depends_on/exclusive value and a 1-byte
         # weight inside its payload, so those bytes must fit in its block too.
+        # Outbound header frames are not padded; revisit this if they are.
         frame_size = self.max_outbound_frame_size
         reserved_bytes = 5 if priority_present else 0
         first_frame_size = frame_size - reserved_bytes
