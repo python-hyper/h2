@@ -374,6 +374,9 @@ class H2Connection:
     constraints of those state machines are met as well. Attempts to create
     frames that cannot be sent will raise a ``ProtocolError``.
 
+    Do not keep using the connection after any of its methods raised a
+    ``ProtocolError``. See :ref:`handling-protocol-errors`.
+
     .. versionchanged:: 2.3.0
        Added the ``header_encoding`` keyword argument.
 
@@ -1641,6 +1644,9 @@ class H2Connection:
         :type data: An object implementing the buffer protocol.
         :returns: A list of events that the remote peer triggered by sending
             this data.
+        :raises ProtocolError: If the remote peer violated the protocol. A
+            GOAWAY frame has then been prepared: send the result of
+            :meth:`data_to_send` and close the underlying connection.
         """
         self.config.logger.trace(
             "Process received data on connection. Received data: %r", data,

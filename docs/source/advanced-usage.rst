@@ -191,6 +191,40 @@ taking any other active, unprompted action on the connection. In this instance,
 you'll want to make all the relevant ``send_*`` calls, and *then* call
 :meth:`data_to_send <h2.connection.H2Connection.data_to_send>`.
 
+.. _handling-protocol-errors:
+
+Handling Protocol Errors
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Any method of :class:`H2Connection <h2.connection.H2Connection>` may raise
+:class:`ProtocolError <h2.exceptions.ProtocolError>` or one of its subclasses.
+h2 does not distinguish between stream errors and connection errors when it
+does so: treat every :class:`ProtocolError <h2.exceptions.ProtocolError>` as a
+connection error, as described in `RFC 9113 Section 5.4.1`_. This also applies
+when the exception was raised by a method that acts on a single stream, such as
+:meth:`send_data <h2.connection.H2Connection.send_data>`.
+
+After such an exception, stop using the connection for all streams, send a
+``GOAWAY`` frame to the remote peer, and close the underlying connection.
+
+When :meth:`receive_data <h2.connection.H2Connection.receive_data>` raises the
+exception, h2 has already prepared the ``GOAWAY`` frame. For all other methods,
+call :meth:`close_connection <h2.connection.H2Connection.close_connection>`
+yourself:
+
+.. code-block:: python
+
+    try:
+        conn.send_data(stream_id, data)
+    except h2.exceptions.ProtocolError as e:
+        conn.close_connection(error_code=e.error_code)
+        sock.sendall(conn.data_to_send())
+        sock.close()
+        raise
+
+.. _RFC 9113 Section 5.4.1: https://datatracker.ietf.org/doc/html/rfc9113#section-5.4.1
+
+
 Headers
 -------
 
@@ -270,7 +304,9 @@ stream by using the :meth:`local_flow_control_window
 <h2.connection.H2Connection.local_flow_control_window>` method, which will do
 all of these calculations for you. If you attempt to send more than this amount
 of data on a stream, h2 will throw a :class:`ProtocolError
-<h2.exceptions.ProtocolError>` and refuse to send the data.
+<h2.exceptions.ProtocolError>` and refuse to send the data. Check the window
+before sending: the connection must not be used any more after this exception
+(see :ref:`handling-protocol-errors`).
 
 In h2, receiving a ``WINDOW_UPDATE`` frame causes a :class:`WindowUpdated
 <h2.events.WindowUpdated>` event to fire. This will notify you that there is
