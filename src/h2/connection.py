@@ -17,7 +17,6 @@ from hyperframe.frame import (
     AltSvcFrame,
     ContinuationFrame,
     DataFrame,
-    ExtensionFrame,
     Frame,
     GoAwayFrame,
     HeadersFrame,
@@ -504,7 +503,6 @@ class H2Connection:
             GoAwayFrame: self._receive_goaway_frame,
             ContinuationFrame: self._receive_naked_continuation,
             AltSvcFrame: self._receive_alt_svc_frame,
-            ExtensionFrame: self._receive_unknown_frame,
         }
 
     def _prepare_for_sending(self, frames: list[Frame]) -> None:
@@ -1689,8 +1687,15 @@ class H2Connection:
         ):
             return []
         try:
-            # I don't love using __class__ here, maybe reconsider it.
-            frames, events = self._frame_dispatch_table[frame.__class__](frame)
+            # Dispatch frames we explicitly handle; any other frame type
+            # (ExtensionFrame or dedicated hyperframe extension subclasses such
+            # as OriginFrame or PriorityUpdateFrame) falls back to
+            # _receive_unknown_frame per RFC 9113 Section 5.5.
+            handler = self._frame_dispatch_table.get(
+                frame.__class__,
+                self._receive_unknown_frame,
+            )
+            frames, events = handler(frame)
         except StreamClosedError as e:
             # If the stream was closed by RST_STREAM, we just send a RST_STREAM
             # to the remote peer. Otherwise, this is a connection error, and so
@@ -2122,13 +2127,13 @@ class H2Connection:
 
         return frames, events
 
-    def _receive_unknown_frame(self, frame: ExtensionFrame) -> tuple[list[Frame], list[Event]]:
+    def _receive_unknown_frame(self, frame: Frame) -> tuple[list[Frame], list[Event]]:
         """
         We have received a frame that we do not understand. This is almost
         certainly an extension frame, though it's impossible to be entirely
         sure.
 
-        RFC 7540 § 5.5 says that we MUST ignore unknown frame types: so we
+        RFC 9113 § 5.5 says that we MUST ignore unknown frame types: so we
         do. We do notify the user that we received one, however.
         """
         # All we do here is log.

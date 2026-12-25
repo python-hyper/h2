@@ -1817,6 +1817,115 @@ class TestBasicServer:
         assert isinstance(events[0], h2.events.UnknownFrameReceived)
         assert isinstance(events[0].frame, hyperframe.frame.ExtensionFrame)
 
+    @pytest.mark.parametrize("client_side", [True, False])
+    @pytest.mark.parametrize(
+        ("frame_type", "payload", "expected_cls_name"),
+        [
+            # RFC 8336 ORIGIN frame (0x0c)
+            (0x0C, b"\x00\x13https://example.com", "OriginFrame"),
+            # RFC 9218 PRIORITY_UPDATE frame (0x10)
+            (0x10, b"\x00\x00\x00\x01u=0", "PriorityUpdateFrame"),
+        ],
+    )
+    def test_unhandled_hyperframe_extension_frames_emit_unknown_frame_received(
+        self,
+        frame_factory,
+        client_side,
+        frame_type,
+        payload,
+        expected_cls_name,
+    ) -> None:
+        """
+        Extension frames parsed into dedicated hyperframe Frame subclasses
+        that h2 does not implement (such as ORIGIN and PRIORITY_UPDATE) must
+        be ignored and emitted as UnknownFrameReceived per RFC 9113 Section 5.5,
+        without raising KeyError or disrupting subsequent frames.
+        """
+        config = h2.config.H2Configuration(client_side=client_side)
+        c = h2.connection.H2Connection(config=config)
+        c.initiate_connection()
+        if not client_side:
+            c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        raw_frame = helpers.build_raw_frame(frame_type, 0, 0, payload)
+        events = c.receive_data(raw_frame)
+
+        assert not c.data_to_send()
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.UnknownFrameReceived)
+        expected_cls = getattr(
+            hyperframe.frame,
+            expected_cls_name,
+            hyperframe.frame.ExtensionFrame,
+        )
+        assert isinstance(events[0].frame, expected_cls)
+
+        # Connection must remain usable after receiving the extension frame.
+        ping = frame_factory.build_ping_frame(b"12345678")
+        follow_up_events = c.receive_data(ping.serialize())
+        assert len(follow_up_events) == 1
+        assert isinstance(follow_up_events[0], h2.events.PingReceived)
+        assert follow_up_events[0].ping_data == b"12345678"
+
+    def test_unregistered_frame_subclass_falls_back_to_unknown_frame(
+        self, frame_factory,
+    ) -> None:
+        """
+        Any Frame subclass absent from the dispatch table falls back to
+        UnknownFrameReceived.
+        """
+        class CustomFrame(hyperframe.frame.Frame):
+            type = 0xFE
+
+            def serialize_body(self) -> bytes:
+                return b""
+
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        frame = CustomFrame(stream_id=0)
+        events = c._receive_frame(frame)
+
+        assert not c.data_to_send()
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.UnknownFrameReceived)
+        assert events[0].frame is frame
+
+    @pytest.mark.parametrize(
+        ("frame_type", "payload"),
+        [
+            (0x0C, b"\x00\x13https://example.com"),
+            (0x10, b"\x00\x00\x00\x01u=0"),
+        ],
+    )
+    def test_unhandled_extension_frame_rejected_mid_header_block(
+        self, frame_factory, frame_type, payload,
+    ) -> None:
+        """
+        RFC 9113 Section 6.2/6.10 forbids interleaving any frame, including
+        extension frames, between HEADERS and CONTINUATION.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        hf = frame_factory.build_headers_frame(self.example_request_headers)
+        hf.flags.remove("END_HEADERS")
+        c.receive_data(hf.serialize())
+
+        interleaved = helpers.build_raw_frame(frame_type, 0, 0, payload)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(interleaved)
+
+        expected = frame_factory.build_goaway_frame(
+            last_stream_id=0,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == expected.serialize()
+
     def test_can_send_goaway_repeatedly(self, frame_factory) -> None:
         """
         We can send a GOAWAY frame as many times as we like.

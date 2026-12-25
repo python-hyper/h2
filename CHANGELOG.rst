@@ -38,6 +38,9 @@ dev
 - Invalid ALTSVC frame stream/origin combinations are now ignored in accordance with RFC 7838 section 4.
 - Ignore leftover frames received after the connection has closed, instead of
   raising ``ProtocolError``. Further GOAWAY frames are still processed.
+- Dispatch unhandled ``hyperframe`` extension frame subclasses (such as
+  ``OriginFrame`` and ``PriorityUpdateFrame`` introduced in ``hyperframe`` 6.2)
+  to ``UnknownFrameReceived`` instead of raising ``KeyError``.
 
 4.4.1 (2026-08-03)
 ------------------
