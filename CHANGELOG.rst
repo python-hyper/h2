@@ -31,6 +31,7 @@ dev
 
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- ``H2Connection.send_headers`` now raises ``ProtocolError`` when a server tries to open a new stream by sending a HEADERS frame. Previously the stream was created regardless of connection side.
 - Pass the negotiated ``max_outbound_frame_size`` to ``Frame.serialize()`` so oversized frames are rejected before queuing.
 - Reserve priority bytes when fragmenting outbound HEADERS frames so the
   payload stays within the negotiated maximum frame size. (#1353)
