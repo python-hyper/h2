@@ -29,6 +29,8 @@ dev
 
 **Bugfixes**
 
+- Reject invalid HEADERS priority options before changing stream or header
+  compression state, so a valid request or response can still be sent afterward.
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 - ``H2Connection.send_headers`` now raises ``ProtocolError`` when a server tries to open a new stream by sending a HEADERS frame. Previously the stream was created regardless of connection side.

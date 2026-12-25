@@ -918,6 +918,17 @@ class H2Connection:
             msg = "Servers cannot open new streams by sending a HEADERS frame."
             raise ProtocolError(msg)
 
+        priority_present = (
+            (priority_weight is not None) or
+            (priority_depends_on is not None) or
+            (priority_exclusive is not None)
+        )
+        if priority_present:
+            if not self.config.client_side:
+                msg = "Servers SHOULD NOT prioritize streams."
+                raise RFC1122Error(msg)
+            _validate_priority(stream_id, priority_weight, priority_depends_on)
+
         # Check we can open the stream.
         if stream_id not in self.streams:
             self._check_graceful_shutdown(stream_id)
@@ -932,24 +943,13 @@ class H2Connection:
             stream_id, AllowedStreamIDs(self.config.client_side),
         )
 
-        # We may need to send priority information. The stream reserves the
-        # priority fields inside the first HEADERS block.
-        priority_present = (
-            (priority_weight is not None) or
-            (priority_depends_on is not None) or
-            (priority_exclusive is not None)
-        )
-
+        # The stream reserves the priority fields inside the first HEADERS block.
         frames: list[Frame] = []
         frames.extend(stream.send_headers(
             headers, self.encoder, end_stream, priority_present,
         ))
 
         if priority_present:
-            if not self.config.client_side:
-                msg = "Servers SHOULD NOT prioritize streams."
-                raise RFC1122Error(msg)
-
             headers_frame = frames[0]
             assert isinstance(headers_frame, HeadersFrame)
 
@@ -2209,6 +2209,18 @@ class H2Connection:
         )
 
 
+def _validate_priority(stream_id: int, weight: int | None, depends_on: int | None) -> None:
+    """Check priority options before changing stream or compression state."""
+    # A stream may not depend on itself.
+    if depends_on == stream_id:
+        msg = f"Stream {stream_id} may not depend on itself"
+        raise ProtocolError(msg)
+
+    if weight is not None and (weight > 256 or weight < 1):
+        msg = f"Weight must be between 1 and 256, not {weight}"
+        raise ProtocolError(msg)
+
+
 def _add_frame_priority(frame: PriorityFrame | HeadersFrame,
                         weight: int | None = None,
                         depends_on: int | None = None,
@@ -2222,16 +2234,10 @@ def _add_frame_priority(frame: PriorityFrame | HeadersFrame,
 
     This method validates the input values.
     """
-    # A stream may not depend on itself.
-    if depends_on == frame.stream_id:
-        msg = f"Stream {frame.stream_id} may not depend on itself"
-        raise ProtocolError(msg)
+    _validate_priority(frame.stream_id, weight, depends_on)
 
     # Weight must be between 1 and 256.
     if weight is not None:
-        if weight > 256 or weight < 1:
-            msg = f"Weight must be between 1 and 256, not {weight}"
-            raise ProtocolError(msg)
         # Weight is an integer between 1 and 256, but the byte only allows
         # 0 to 255: subtract one.
         weight -= 1
