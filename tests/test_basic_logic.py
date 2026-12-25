@@ -1528,7 +1528,8 @@ class TestBasicServer:
 
         assert c.data_to_send() == expected_frame.serialize()
 
-    def test_server_cannot_open_stream_by_sending_headers(self) -> None:
+    @pytest.mark.parametrize("stream_id", [1, 2])
+    def test_server_cannot_open_stream_by_sending_headers(self, stream_id) -> None:
         """
         A server must not open a new stream by sending HEADERS.
         """
@@ -1536,14 +1537,15 @@ class TestBasicServer:
         c.initiate_connection()
         c.clear_outbound_data_buffer()
 
-        # Request-style headers let the base code accept this call: the fresh
-        # stream is (incorrectly) treated as a request stream opened by us.
+        # Request-style headers exercise the new-stream guard for both
+        # client- and server-initiated stream IDs.
         with pytest.raises(
             h2.exceptions.ProtocolError,
             match="Servers cannot open new streams by sending a HEADERS frame",
         ):
-            c.send_headers(2, self.example_request_headers)
+            c.send_headers(stream_id, self.example_request_headers)
 
+        assert stream_id not in c.streams
         assert not c.data_to_send()
 
     def test_server_can_send_headers_on_pushed_stream(self, frame_factory) -> None:
