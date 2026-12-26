@@ -152,19 +152,42 @@ class Settings(MutableMapping[SettingCodes | int, int]):
                     )
                 self._settings[key] = collections.deque([value])
 
+        # The keys carried by each SETTINGS frame that has been sent (or
+        # received) but not yet acknowledged, oldest first. An ACK confirms
+        # only the oldest outstanding frame (RFC 9113, section 6.5.3), so
+        # acknowledge() must not apply values from later frames early.
+        self._pending_frames: collections.deque[list[SettingCodes | int]] = (
+            collections.deque()
+        )
+
+        # Keys assigned directly with __setitem__ since the last frame was
+        # closed. They form a single frame, unless a key is assigned twice,
+        # in which case the second assignment starts a new frame.
+        self._open_frame: list[SettingCodes | int] | None = None
+
     def acknowledge(self) -> dict[SettingCodes | int, ChangedSetting]:
         """
         The settings have been acknowledged, either by the user (remote
         settings) or by the remote peer (local settings).
 
+        Only the oldest outstanding SETTINGS frame is acknowledged: values
+        from frames sent after it stay pending until their own ACK arrives.
+
         :returns: A dict of {setting: ChangedSetting} that were applied.
         """
         changed_settings: dict[SettingCodes | int, ChangedSetting] = {}
 
-        # If there is more than one setting in the list, we have a setting
-        # value outstanding. Update them.
-        for k, v in self._settings.items():
-            if len(v) > 1:
+        self._open_frame = None
+
+        if not self._pending_frames:
+            return changed_settings
+
+        for k in self._pending_frames.popleft():
+            v = self._settings.get(k)
+
+            # If there is more than one setting in the list, we have a
+            # setting value outstanding. Update it.
+            if v is not None and len(v) > 1:
                 old_setting = v.popleft()
                 new_setting = v[0]
                 changed_settings[k] = ChangedSetting(
@@ -172,6 +195,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
                 )
 
         return changed_settings
+
 
     # Provide easy-access to well known settings.
     @property
@@ -272,7 +296,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
 
         return val
 
-    def __setitem__(self, key: SettingCodes | int, value: int) -> None:
+    def _validate(self, key: SettingCodes | int, value: int) -> None:
         invalid = _validate_setting(key, value)
         if invalid:
             msg = f"Setting {key} has invalid value {value}"
@@ -281,6 +305,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
                 error_code=invalid,
             )
 
+    def _append_value(self, key: SettingCodes | int, value: int) -> None:
         try:
             items = self._settings[key]
         except KeyError:
@@ -288,6 +313,37 @@ class Settings(MutableMapping[SettingCodes | int, int]):
             self._settings[key] = items
 
         items.append(value)
+
+    def __setitem__(self, key: SettingCodes | int, value: int) -> None:
+        self._validate(key, value)
+        self._append_value(key, value)
+
+        if self._open_frame is None or key in self._open_frame:
+            self._open_frame = []
+            self._pending_frames.append(self._open_frame)
+
+        self._open_frame.append(key)
+
+    def update(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        """
+        Apply a whole SETTINGS frame's worth of values at once.
+
+        The values stay pending as a single frame: one acknowledgement
+        applies exactly these values, and no values from a later frame.
+        """
+        new_settings: dict[SettingCodes | int, int] = {}
+        new_settings.update(*args, **kwargs)
+
+        # Validate everything before applying anything, so that a frame
+        # with an invalid value leaves no half-applied values pending.
+        for key, value in new_settings.items():
+            self._validate(key, value)
+
+        self._open_frame = None
+        self._pending_frames.append(list(new_settings))
+
+        for key, value in new_settings.items():
+            self._append_value(key, value)
 
     def validate_received_setting(self, setting: SettingCodes | int, value: int) -> None:
         """
@@ -308,6 +364,10 @@ class Settings(MutableMapping[SettingCodes | int, int]):
 
     def __delitem__(self, key: SettingCodes | int) -> None:
         del self._settings[key]
+
+        for frame in self._pending_frames:
+            while key in frame:
+                frame.remove(key)
 
     def __iter__(self) -> Iterator[SettingCodes | int]:
         return self._settings.__iter__()
