@@ -80,6 +80,127 @@ class TestInvalidFrameSequences:
         with pytest.raises(h2.exceptions.ProtocolError):
             c.receive_data(f.serialize())
 
+    def test_data_on_reserved_remote_stream_is_connection_error(
+        self, frame_factory,
+    ) -> None:
+        """
+        DATA on a reserved (remote) stream is a connection error of type
+        PROTOCOL_ERROR, not a stream error (RFC 9113 Section 5.1).
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        f = frame_factory.build_push_promise_frame(
+            stream_id=1,
+            headers=self.example_request_headers,
+            promised_stream_id=2,
+        )
+        c.receive_data(f.serialize())
+
+        f = frame_factory.build_data_frame(b"x", stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=2,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
+    def test_data_on_reserved_local_stream_is_connection_error(
+        self, frame_factory,
+    ) -> None:
+        """
+        DATA on a reserved (local) stream is a connection error of type
+        PROTOCOL_ERROR, not a stream error (RFC 9113 Section 5.1).
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        c.initiate_connection()
+
+        f = frame_factory.build_headers_frame(
+            self.example_request_headers,
+            stream_id=1,
+        )
+        c.receive_data(f.serialize())
+        c.push_stream(1, 2, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        f = frame_factory.build_data_frame(b"x", stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(f.serialize())
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=1,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == f.serialize()
+
+    @pytest.mark.parametrize("client_side", [True, False])
+    @pytest.mark.parametrize("kind", ["headers", "priority", "rst", "window", "push", "extension", "altsvc"])
+    def test_reserved_stream_frame_allowlist(self, frame_factory, client_side, kind) -> None:
+        """RFC 9113 §5.1, with extension handling left to §5.5 and RFC 7838."""
+        config = self.client_config if client_side else self.server_config
+        c = h2.connection.H2Connection(config=config)
+        c.initiate_connection()
+        if client_side:
+            c.send_headers(1, self.example_request_headers)
+            c.receive_data(frame_factory.build_push_promise_frame(
+                stream_id=1, promised_stream_id=2, headers=self.example_request_headers,
+            ).serialize())
+        else:
+            c.receive_data(frame_factory.preamble())
+            c.receive_data(frame_factory.build_headers_frame(
+                self.example_request_headers, stream_id=1,
+            ).serialize())
+            c.push_stream(1, 2, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        if kind == "headers":
+            data = frame_factory.build_headers_frame(
+                self.example_response_headers, stream_id=2,
+            ).serialize()
+        elif kind == "priority":
+            data = frame_factory.build_priority_frame(2, 10).serialize()
+        elif kind == "rst":
+            data = frame_factory.build_rst_stream_frame(2).serialize()
+        elif kind == "window":
+            data = frame_factory.build_window_update_frame(2, 1).serialize()
+        elif kind == "push":
+            data = frame_factory.build_push_promise_frame(
+                stream_id=2, promised_stream_id=4, headers=self.example_request_headers,
+            ).serialize()
+        elif kind == "extension":
+            data = build_raw_frame(0xff, 0, 2, b"")
+        else:
+            data = frame_factory.build_alt_svc_frame(
+                2, b"", b'h3=":443"',
+            ).serialize()
+
+        forbidden = {"push", "window"} if client_side else {"push", "headers"}
+        if kind in forbidden:
+            with pytest.raises(h2.exceptions.ProtocolError):
+                c.receive_data(data)
+            f = frame_factory.build_goaway_frame(
+                last_stream_id=2 if client_side else 1,
+                error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+            )
+            assert c.data_to_send() == f.serialize()
+        else:
+            events = c.receive_data(data)
+            assert c.state_machine.state != h2.connection.ConnectionState.CLOSED
+            expected_event = {
+                "headers": h2.events.ResponseReceived,
+                "priority": h2.events.PriorityUpdated,
+                "rst": h2.events.StreamReset,
+                "window": h2.events.WindowUpdated,
+                "extension": h2.events.UnknownFrameReceived,
+                "altsvc": h2.events.AlternativeServiceAvailable if client_side else None,
+            }[kind]
+            assert [type(event) for event in events] == ([] if expected_event is None else [expected_event])
+
     @pytest.mark.parametrize("request_headers", [example_request_headers, example_request_headers_bytes])
     def test_clients_reject_odd_stream_pushes(self, frame_factory, request_headers) -> None:
         """

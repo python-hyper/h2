@@ -774,10 +774,11 @@ class H2Stream:
                  stream_id: int,
                  config: H2Configuration,
                  inbound_window_size: int,
-                 outbound_window_size: int) -> None:
+                 outbound_window_size: int,
+                 max_outbound_frame_size: int) -> None:
         self.state_machine = H2StreamStateMachine(stream_id)
         self.stream_id = stream_id
-        self.max_outbound_frame_size: int | None = None
+        self.max_outbound_frame_size = max_outbound_frame_size
         self.request_method: bytes | None = None
 
         # The current value of the outbound stream flow control window
@@ -858,7 +859,8 @@ class H2Stream:
     def send_headers(self,
                      headers: Iterable[HeaderWeaklyTyped],
                      encoder: Encoder,
-                     end_stream: bool = False) -> list[HeadersFrame | ContinuationFrame | PushPromiseFrame]:
+                     end_stream: bool = False,
+                     priority_present: bool = False) -> list[HeadersFrame | ContinuationFrame | PushPromiseFrame]:
         """
         Returns a list of HEADERS/CONTINUATION frames to emit as either headers
         or trailers.
@@ -890,6 +892,7 @@ class H2Stream:
         hdr_validation_flags = self._build_hdr_validation_flags(events)
         frames = self._build_headers_frames(
             bytes_headers, encoder, hf, hdr_validation_flags,
+            priority_present,
         )
 
         if end_stream:
@@ -1060,6 +1063,7 @@ class H2Stream:
             StreamInputs.RECV_PUSH_PROMISE,
         )
         self._authority = authority_from_headers(pushed_headers)
+        self.request_method = extract_method_header(pushed_headers)
         return [], events
 
     def receive_headers(self,
@@ -1286,7 +1290,8 @@ class H2Stream:
                               headers: Iterable[Header],
                               encoder: Encoder,
                               first_frame: HeadersFrame | PushPromiseFrame,
-                              hdr_validation_flags: HeaderValidationFlags) \
+                              hdr_validation_flags: HeaderValidationFlags,
+                              priority_present: bool = False) \
             -> list[HeadersFrame | ContinuationFrame | PushPromiseFrame]:
         """
         Helper method to build headers or push promise frames.
@@ -1308,15 +1313,24 @@ class H2Stream:
 
         encoded_headers = encoder.encode(headers)
 
-        # Slice into blocks of max_outbound_frame_size. Be careful with this:
-        # it only works right because we never send padded frames or priority
-        # information on the frames. Revisit this if we do.
-        header_blocks = [
-            encoded_headers[i:i+(self.max_outbound_frame_size or 0)]
-            for i in range(
-                0, len(encoded_headers), (self.max_outbound_frame_size or 0),
-            )
-        ]
+        # Slice into blocks of max_outbound_frame_size. A HEADERS frame with
+        # priority carries a 4-byte depends_on/exclusive value and a 1-byte
+        # weight inside its payload, and a PUSH_PROMISE frame carries a 4-byte
+        # promised stream ID, so those bytes must fit in the first block too.
+        # Outbound header frames are not padded; revisit this if they are.
+        frame_size = self.max_outbound_frame_size
+        if priority_present:
+            reserved_bytes = 5
+        elif isinstance(first_frame, PushPromiseFrame):
+            reserved_bytes = 4
+        else:
+            reserved_bytes = 0
+        first_frame_size = frame_size - reserved_bytes
+        header_blocks = [encoded_headers[0:first_frame_size]]
+        header_blocks.extend(
+            encoded_headers[i:i + frame_size]
+            for i in range(first_frame_size, len(encoded_headers), frame_size)
+        )
 
         frames: list[HeadersFrame | ContinuationFrame | PushPromiseFrame] = []
         first_frame.data = header_blocks[0]

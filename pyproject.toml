@@ -2,7 +2,7 @@
 # https://packaging.python.org/en/latest/specifications/pyproject-toml/
 
 [build-system]
-requires = ["setuptools>=82", "wheel>=0.46.3", "setuptools_scm>=10.3.4"]
+requires = ["setuptools>=82", "setuptools_scm>=10.3.4"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -44,9 +44,9 @@ classifiers = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/python-hyper/h2/"
-"Bug Reports" = "https://github.com/python-hyper/h2/issues"
-"Source" = "https://github.com/python-hyper/h2/"
+"Homepage"      = "https://github.com/python-hyper/h2/"
+"Bug Reports"   = "https://github.com/python-hyper/h2/issues"
+"Source"        = "https://github.com/python-hyper/h2/"
 "Documentation" = "https://python-hyper.org/"
 
 [dependency-groups]
