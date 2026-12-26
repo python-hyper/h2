@@ -41,6 +41,7 @@ dev
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 - Header values on the outbound path are now checked for illegal characters and surrounding whitespace (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 - Request and response pseudo-header values are validated against RFC 9113, RFC 9110, RFC 3986, and RFC 8441 syntax, including token methods/protocols, URI schemes and paths, nonempty authorities, and three-digit status codes. CONNECT requests must include ``:authority``.
+- ``content-length`` is ignored in 2xx responses to ``CONNECT`` requests, as required by RFC 9110 section 9.3.6.
 - Ordinary CONNECT requests without an ``:authority`` containing a host and port (RFC 9113 section 8.5) now raise ``ProtocolError`` instead of being accepted via a ``Host`` header or an empty/portless ``:authority``.
 - ``:authority`` and ``Host`` headers that differ only in case are no longer rejected as mismatched.
 - Server connections limit concurrent inbound CONNECT request streams to 10 by default. Configure ``max_concurrent_connect_streams`` to change the limit; exceeding it raises ``DenialOfServiceError`` (RFC 9113, Section 10.5.3).
