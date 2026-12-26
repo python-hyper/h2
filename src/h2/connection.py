@@ -1087,7 +1087,7 @@ class H2Connection:
         self.state_machine.process_input(ConnectionInputs.SEND_WINDOW_UPDATE)
 
         if stream_id is not None:
-            stream = self.streams[stream_id]
+            stream = self._get_stream_by_id(stream_id)
             frames = stream.increase_flow_control_window(
                 increment,
             )
