@@ -117,6 +117,27 @@ class TestSettings:
         s.acknowledge()
         assert dict(s) == new_settings
 
+    def test_acknowledging_applies_one_update_at_a_time(self) -> None:
+        """
+        Each acknowledgement applies only the oldest outstanding update:
+        an ACK confirms the oldest SETTINGS frame, not later ones
+        (RFC 9113, section 6.5.3).
+        """
+        s = h2.settings.Settings(client=True)
+        s.update({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 17})
+        s.update({h2.settings.SettingCodes.MAX_FRAME_SIZE: 17001})
+
+        changes = s.acknowledge()
+        assert list(changes) == [
+            h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS,
+        ]
+        assert s.max_concurrent_streams == 17
+        assert s.max_frame_size == 16384
+
+        changes = s.acknowledge()
+        assert list(changes) == [h2.settings.SettingCodes.MAX_FRAME_SIZE]
+        assert s.max_frame_size == 17001
+
     def test_acknowledging_returns_the_changed_settings(self) -> None:
         """
         Acknowledging settings returns the changes.
