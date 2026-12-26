@@ -330,7 +330,9 @@ class WindowUpdated(Event):
     the connection), and the delta in the window size.
 
     Changes to stream windows caused by SETTINGS_INITIAL_WINDOW_SIZE are
-    reported by :class:`RemoteSettingsChanged`, not this event.
+    reported by :class:`RemoteSettingsChanged`, for settings received from the
+    peer or :class:`SettingsAcknowledged` for acknowledgment of settings sent
+    locally, not by this event.
     """
 
     stream_id: int
