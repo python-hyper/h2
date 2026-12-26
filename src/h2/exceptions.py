@@ -57,7 +57,6 @@ class TooManyStreamsError(ProtocolError):
     """
 
 
-
 class FlowControlError(ProtocolError):
     """
     An attempted action violates flow control constraints.
@@ -91,7 +90,6 @@ class NoAvailableStreamIDError(ProtocolError):
 
     .. versionadded:: 2.0.0
     """
-
 
 
 class NoSuchStreamError(ProtocolError):
@@ -165,7 +163,6 @@ class UnsupportedFrameError(ProtocolError):
     .. versionchanged:: 4.0.0
        Removed deprecated KeyError parent class.
     """
-
 
 
 class RFC1122Error(H2Error):
