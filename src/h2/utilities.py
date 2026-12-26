@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 from typing import TYPE_CHECKING, Any, NamedTuple
+from urllib.parse import urlsplit
 
 from hpack.struct import HeaderTuple, NeverIndexedHeaderTuple
 
@@ -295,7 +296,7 @@ def _reject_illegal_value_characters(headers: Iterable[Header],
                 field_value[-1] == 0x20 or
                 field_value[-1] == 0x09
             ):
-                msg = f"Received header value surrounded by whitespace {field_value!r}"
+                msg = f"Header value surrounded by whitespace {field_value!r}"
                 raise ProtocolError(msg)
 
         yield header
@@ -461,6 +462,33 @@ def _check_pseudo_header_field_acceptability(  # noqa: C901
                 raise ProtocolError(msg)
 
 
+def _is_valid_connect_authority(authority: bytes | None) -> bool:
+    """
+    An ordinary CONNECT :authority must contain a host and a numeric port:
+    ``host:port`` or ``[ipv6]:port`` (RFC 9113, Section 8.5).
+    """
+    if not authority:
+        return False
+    try:
+        authority_text = authority.decode("ascii")
+        parsed_authority = urlsplit(f"//{authority_text}")
+        port = parsed_authority.port
+    except (UnicodeDecodeError, ValueError):
+        return False
+
+    return (
+        parsed_authority.netloc == authority_text
+        and parsed_authority.hostname is not None
+        and bool(parsed_authority.hostname)
+        and port is not None
+        and parsed_authority.username is None
+        and parsed_authority.password is None
+        and not parsed_authority.path
+        and not parsed_authority.query
+        and not parsed_authority.fragment
+    )
+
+
 def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Header, None, None]:
     """
     Given the :authority and Host headers from a request block that isn't
@@ -480,10 +508,16 @@ def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Head
     # and against sending duplicate headers.
     authority_header_val = None
     host_header_val = None
+    method = None
+    is_extended_connect = False
 
     for header in headers:
         if header[0] == b":authority":
             authority_header_val = header[1]
+        elif header[0] == b":method":
+            method = header[1]
+        elif header[0] == b":protocol":
+            is_extended_connect = is_extended_connect or bool(header[1])
         elif header[0] == b"host":
             if host_header_val is not None:
                 msg = "Request header block has multiple Host headers."
@@ -503,8 +537,26 @@ def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Head
         msg = "Request header block does not have an :authority or Host header."
         raise ProtocolError(msg)
 
-    # If we receive both headers, they should definitely match.
-    if authority_present and host_present and authority_header_val != host_header_val:
+    if (
+        method == b"CONNECT"
+        and not is_extended_connect
+        and not _is_valid_connect_authority(authority_header_val)
+    ):
+        msg = (
+            "Ordinary CONNECT requires an :authority header containing "
+            f"a host and port, got {authority_header_val!r}"
+        )
+        raise ProtocolError(msg)
+
+    # If we receive both headers, they should definitely match. Host names are
+    # case-insensitive (RFC 3986 section 6.2.2.1).
+    if (
+        authority_present
+        and host_present
+        and authority_header_val is not None
+        and host_header_val is not None
+        and authority_header_val.lower() != host_header_val.lower()
+    ):
         msg = (
             "Request header block has mismatched :authority and "
             f"Host headers: {authority_header_val!r} / {host_header_val!r}"
@@ -727,6 +779,9 @@ def validate_outbound_headers(headers: Iterable[Header],
     :param hdr_validation_flags: An instance of HeaderValidationFlags.
     """
     headers = _reject_illegal_name_characters(
+        headers, hdr_validation_flags,
+    )
+    headers = _reject_illegal_value_characters(
         headers, hdr_validation_flags,
     )
     headers = _reject_empty_header_names(

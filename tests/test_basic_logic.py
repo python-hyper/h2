@@ -557,7 +557,10 @@ class TestBasicClient:
         Sending headers that are oversized generates a stream of CONTINUATION
         frames.
         """
-        all_bytes = [chr(x).encode("latin1") for x in range(256)]
+        all_bytes = [
+            chr(x).encode("latin1")
+            for x in range(0x20, 0x7f)
+        ]
 
         large_binary_string = b"".join(
             random.choice(all_bytes) for _ in range(256)
@@ -1706,6 +1709,68 @@ class TestBasicServer:
             last_stream_id=1, error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
         )
         assert c.data_to_send() == expected_frame.serialize()
+
+    def test_cannot_receive_connect_streams_over_configured_limit(
+        self,
+        frame_factory,
+    ) -> None:
+        config = h2.config.H2Configuration(
+            client_side=False,
+            header_encoding="utf-8",
+            max_concurrent_connect_streams=1,
+        )
+        c = h2.connection.H2Connection(config=config)
+        c.receive_data(frame_factory.preamble())
+        connect_headers = [
+            (":method", "CONNECT"),
+            (":authority", "example.com:443"),
+        ]
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=1,
+            headers=connect_headers,
+        ).serialize())
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=3,
+            headers=self.example_request_headers,
+        ).serialize())
+
+        with pytest.raises(h2.exceptions.DenialOfServiceError):
+            c.receive_data(frame_factory.build_headers_frame(
+                stream_id=5,
+                headers=connect_headers,
+            ).serialize())
+
+        expected_frame = frame_factory.build_goaway_frame(
+            last_stream_id=3,
+            error_code=h2.errors.ErrorCodes.ENHANCE_YOUR_CALM,
+        )
+        assert c.data_to_send() == expected_frame.serialize()
+
+    def test_closed_connect_stream_releases_configured_limit(
+        self,
+        frame_factory,
+    ) -> None:
+        config = h2.config.H2Configuration(
+            client_side=False,
+            header_encoding="utf-8",
+            max_concurrent_connect_streams=1,
+        )
+        c = h2.connection.H2Connection(config=config)
+        c.receive_data(frame_factory.preamble())
+        connect_headers = [
+            (":method", "CONNECT"),
+            (":authority", "example.com:443"),
+        ]
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=1,
+            headers=connect_headers,
+        ).serialize())
+        c.receive_data(frame_factory.build_rst_stream_frame(stream_id=1).serialize())
+
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=3,
+            headers=connect_headers,
+        ).serialize())
 
     def test_can_receive_trailers(self, frame_factory) -> None:
         """

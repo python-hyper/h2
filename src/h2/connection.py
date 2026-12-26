@@ -487,6 +487,7 @@ class H2Connection:
         self._closed_streams: dict[int, StreamClosedBy | None] = SizeLimitDict(
             size_limit=self.MAX_CLOSED_STREAMS,
         )
+        self._active_connect_streams: set[int] = set()
 
         # The flow control window manager for the connection.
         self._inbound_flow_control_window_manager = WindowManager(
@@ -1808,7 +1809,23 @@ class H2Connection:
         # Let's decode the headers. We handle headers as bytes internally up
         # until we hang them off the event, at which point we may optionally
         # convert them to unicode.
-        headers = _decode_headers(self.decoder, frame.data)
+        headers = list(_decode_headers(self.decoder, frame.data))
+        is_new_connect_request = (
+            not self.config.client_side
+            and frame.stream_id not in self.streams
+            and any(
+                name == b":method" and value == b"CONNECT"
+                for name, value in headers
+            )
+        )
+        if is_new_connect_request:
+            active_connect_streams = self._count_active_connect_streams()
+            if active_connect_streams >= self.config.max_concurrent_connect_streams:
+                msg = (
+                    "Maximum concurrent CONNECT streams exceeded: "
+                    f"{self.config.max_concurrent_connect_streams}"
+                )
+                raise DenialOfServiceError(msg)
 
         events = self.state_machine.process_input(
             ConnectionInputs.RECV_HEADERS,
@@ -1821,6 +1838,8 @@ class H2Connection:
             "END_STREAM" in frame.flags,
             self.config.header_encoding,
         )
+        if is_new_connect_request and stream.open:
+            self._active_connect_streams.add(frame.stream_id)
 
         if "PRIORITY" in frame.flags:
             p_frames, p_events = self._receive_priority_frame(frame)
@@ -1832,6 +1851,17 @@ class H2Connection:
             assert not p_frames
 
         return frames, events + stream_events
+
+    def _count_active_connect_streams(self) -> int:
+        """
+        Count CONNECT streams that remain open, discarding closed stream IDs.
+        """
+        self._active_connect_streams = {
+            stream_id
+            for stream_id in self._active_connect_streams
+            if (stream := self.streams.get(stream_id)) is not None and stream.open
+        }
+        return len(self._active_connect_streams)
 
     def _receive_push_promise_frame(self, frame: PushPromiseFrame) -> tuple[list[Frame], list[Event]]:
         """
