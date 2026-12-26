@@ -712,6 +712,44 @@ class TestBasicClient:
         for setting, value in new_settings.items():
             assert event.changed_settings[setting].new_value == value
 
+    def test_settings_acks_apply_one_frame_at_a_time(self, frame_factory) -> None:
+        """
+        An ACK confirms only the oldest outstanding SETTINGS frame, so
+        values from a second update_settings() call must not take effect
+        until their own ACK arrives (RFC 9113, section 6.5.3).
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+
+        c.update_settings(
+            {h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 17},
+        )
+        c.update_settings({h2.settings.SettingCodes.MAX_FRAME_SIZE: 17001})
+
+        f = frame_factory.build_settings_frame({}, ack=True)
+        events = c.receive_data(f.serialize())
+
+        assert len(events) == 1
+        event = events[0]
+        assert isinstance(event, h2.events.SettingsAcknowledged)
+        assert list(event.changed_settings) == [
+            h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS,
+        ]
+        assert c.local_settings.max_frame_size == 16384
+        assert c.max_inbound_frame_size == 16384
+
+        events = c.receive_data(f.serialize())
+
+        assert len(events) == 1
+        event = events[0]
+        assert isinstance(event, h2.events.SettingsAcknowledged)
+        assert list(event.changed_settings) == [
+            h2.settings.SettingCodes.MAX_FRAME_SIZE,
+        ]
+        assert c.local_settings.max_frame_size == 17001
+        assert c.max_inbound_frame_size == 17001
+
     def test_cannot_create_new_outbound_stream_over_limit(self, frame_factory) -> None:
         """
         When the number of outbound streams exceeds the remote peer's
