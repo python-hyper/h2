@@ -109,8 +109,8 @@ class ConnectionInputs(Enum):
 
 
 class AllowedStreamIDs(IntEnum):
-    EVEN = 0
-    ODD = 1
+    SERVER_INITIATED = EVEN = 0
+    CLIENT_INITIATED = ODD = 1
 
 
 class H2ConnectionStateMachine:
@@ -520,6 +520,8 @@ class H2Connection:
         A common method of counting number of open streams. Returns the number
         of streams that are open *and* that have (stream ID % 2) == remainder.
         While it iterates, also deletes any closed streams.
+        Server-initiated streams are even-numbered.
+        Client-initiated streams are odd-numbered.
         """
         count = 0
         to_delete = []
@@ -711,7 +713,7 @@ class H2Connection:
         self.state_machine.process_input(connection_input)
 
         # Set up stream 1.
-        self._begin_new_stream(stream_id=1, allowed_ids=AllowedStreamIDs.ODD)
+        self._begin_new_stream(stream_id=1, allowed_ids=AllowedStreamIDs.CLIENT_INITIATED)
         self.streams[1].upgrade(self.config.client_side)
         return frame_data
 
@@ -1156,12 +1158,12 @@ class H2Connection:
         # easiest way to do that is to assert that the stream_id is not even:
         # this shortcut works because only servers can push and the state
         # machine will enforce this.
-        if (stream_id % 2) == 0:
+        if (stream_id % 2) == AllowedStreamIDs.SERVER_INITIATED:
             msg = "Cannot recursively push streams."
             raise ProtocolError(msg)
 
         new_stream = self._begin_new_stream(
-            promised_stream_id, AllowedStreamIDs.EVEN,
+            promised_stream_id, AllowedStreamIDs.SERVER_INITIATED,
         )
         self.streams[promised_stream_id] = new_stream
 
@@ -1786,7 +1788,7 @@ class H2Connection:
         if frame.stream_id not in self.streams:
             if (
                 self.config.client_side
-                and frame.stream_id % 2 == 0
+                and frame.stream_id % 2 == AllowedStreamIDs.SERVER_INITIATED
                 and frame.stream_id > self.highest_inbound_stream_id
             ):
                 # A server-initiated stream can only be opened by
@@ -1872,7 +1874,7 @@ class H2Connection:
         # easiest way to do that is to assert that the stream_id is not even:
         # this shortcut works because only servers can push and the state
         # machine will enforce this.
-        if (frame.stream_id % 2) == 0:
+        if (frame.stream_id % 2) == AllowedStreamIDs.SERVER_INITIATED:
             msg = "Cannot recursively push streams."
             raise ProtocolError(msg)
 
@@ -1891,7 +1893,7 @@ class H2Connection:
             return [f], events
 
         new_stream = self._begin_new_stream(
-            frame.promised_stream_id, AllowedStreamIDs.EVEN,
+            frame.promised_stream_id, AllowedStreamIDs.SERVER_INITIATED,
         )
         self.streams[frame.promised_stream_id] = new_stream
         new_stream.remotely_pushed(pushed_headers)

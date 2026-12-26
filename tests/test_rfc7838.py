@@ -160,7 +160,7 @@ class TestRFC7838Client:
         # don't currently have a mechanism by which this could occur), it could
         # happen in the future and we defend against it.
         c._begin_new_stream(
-            stream_id=1, allowed_ids=h2.connection.AllowedStreamIDs.ODD,
+            stream_id=1, allowed_ids=h2.connection.AllowedStreamIDs.CLIENT_INITIATED,
         )
         c.clear_outbound_data_buffer()
 
