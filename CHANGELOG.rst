@@ -39,6 +39,10 @@ dev
   silently ignored.
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
 - Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Header values on the outbound path are now checked for illegal characters and surrounding whitespace (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Ordinary CONNECT requests without an ``:authority`` containing a host and port (RFC 9113 section 8.5) now raise ``ProtocolError`` instead of being accepted via a ``Host`` header or an empty/portless ``:authority``.
+- ``:authority`` and ``Host`` headers that differ only in case are no longer rejected as mismatched.
+- Server connections limit concurrent inbound CONNECT request streams to 10 by default. Configure ``max_concurrent_connect_streams`` to change the limit; exceeding it raises ``DenialOfServiceError`` (RFC 9113, Section 10.5.3).
 - ``H2Connection.send_headers`` now raises ``ProtocolError`` when a server tries to open a new stream by sending a HEADERS frame. Previously the stream was created regardless of connection side.
 - Pass the negotiated ``max_outbound_frame_size`` to ``Frame.serialize()`` so oversized frames are rejected before queuing.
 - Reserve priority bytes when fragmenting outbound HEADERS frames so the

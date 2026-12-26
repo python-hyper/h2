@@ -142,6 +142,11 @@ class H2Configuration:
 
     :type normalize_inbound_headers: ``bool``
 
+    :param max_concurrent_connect_streams: The maximum number of concurrent
+        inbound CONNECT request streams accepted by a server connection.
+        Defaults to ``10``. See RFC 9113, Section 10.5.3.
+    :type max_concurrent_connect_streams: ``int``
+
     :param logger: A logger that conforms to the requirements for this module,
         those being no I/O and no context switches, which is needed in order
         to run in asynchronous operation.
@@ -176,7 +181,8 @@ class H2Configuration:
                  split_outbound_cookies: bool = False,
                  validate_inbound_headers: bool = True,
                  normalize_inbound_headers: bool = True,
-                 logger: DummyLogger | OutputLogger | None = None) -> None:
+                 logger: DummyLogger | OutputLogger | None = None,
+                 max_concurrent_connect_streams: int = 10) -> None:
         self.client_side = client_side
         self.header_encoding = header_encoding
         self.validate_outbound_headers = validate_outbound_headers
@@ -185,6 +191,7 @@ class H2Configuration:
         self.validate_inbound_headers = validate_inbound_headers
         self.normalize_inbound_headers = normalize_inbound_headers
         self.logger = logger or DummyLogger(__name__)
+        self.max_concurrent_connect_streams = max_concurrent_connect_streams
 
     @property
     def header_encoding(self) -> bool | str | None:
@@ -210,3 +217,15 @@ class H2Configuration:
             msg = "header_encoding cannot be True"
             raise ValueError(msg)
         self._header_encoding = value
+
+    @property
+    def max_concurrent_connect_streams(self) -> int:
+        """Maximum concurrent inbound CONNECT request streams."""
+        return self._max_concurrent_connect_streams
+
+    @max_concurrent_connect_streams.setter
+    def max_concurrent_connect_streams(self, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            msg = "max_concurrent_connect_streams must be a non-negative int"
+            raise ValueError(msg)
+        self._max_concurrent_connect_streams = value

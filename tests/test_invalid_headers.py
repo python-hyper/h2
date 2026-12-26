@@ -661,6 +661,33 @@ class TestFilter:
             headers, hdr_validation_flags,
         ))
 
+    @pytest.mark.parametrize("validation_function", validation_functions)
+    @pytest.mark.parametrize(
+        "hdr_validation_flags", hdr_validation_request_headers_no_trailer,
+    )
+    @pytest.mark.parametrize(
+        ("authority", "host"),
+        [
+            (b"example.com", b"EXAMPLE.COM"),
+            (b"Example.com:8443", b"example.com:8443"),
+        ],
+    )
+    def test_authority_host_headers_differing_in_case(
+        self,
+        validation_function,
+        hdr_validation_flags,
+        authority,
+        host,
+    ) -> None:
+        headers = [
+            (b":authority", authority),
+            (b":path", b"/"),
+            (b":scheme", b"https"),
+            (b":method", b"GET"),
+            (b"host", host),
+        ]
+        assert headers == list(validation_function(headers, hdr_validation_flags))
+
     @pytest.mark.parametrize(
         "hdr_validation_flags", hdr_validation_response_headers,
     )
@@ -800,6 +827,57 @@ class TestFilter:
     def test_inbound_header_name_length(self, hdr_validation_flags) -> None:
         with pytest.raises(h2.exceptions.ProtocolError):
             list(h2.utilities.validate_headers([(b"", b"foobar")], hdr_validation_flags))
+
+    illegal_value_characters = [
+        b"bar\x00baz",
+        b"bar\nbaz",
+        b"bar\rbaz",
+        b" bar",
+        b"bar ",
+        b"\tbar",
+        b"bar\t",
+    ]
+
+    @pytest.mark.parametrize("hdr_validation_flags", hdr_validation_combos)
+    @pytest.mark.parametrize("invalid_value", illegal_value_characters)
+    def test_inbound_illegal_value_characters(
+        self,
+        hdr_validation_flags,
+        invalid_value,
+    ) -> None:
+        with pytest.raises(h2.exceptions.ProtocolError):
+            list(h2.utilities.validate_headers(
+                [(b"foo", invalid_value)],
+                hdr_validation_flags,
+            ))
+
+    @pytest.mark.parametrize("hdr_validation_flags", hdr_validation_combos)
+    @pytest.mark.parametrize("invalid_value", illegal_value_characters)
+    def test_outbound_illegal_value_characters(
+        self,
+        hdr_validation_flags,
+        invalid_value,
+    ) -> None:
+        with pytest.raises(h2.exceptions.ProtocolError):
+            list(h2.utilities.validate_outbound_headers(
+                [(b"foo", invalid_value)],
+                hdr_validation_flags,
+            ))
+
+    def test_outbound_illegal_value_characters_send_headers(self) -> None:
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.clear_outbound_data_buffer()
+
+        headers = [
+            (b":authority", b"example.com"),
+            (b":path", b"/"),
+            (b":scheme", b"https"),
+            (b":method", b"GET"),
+            (b"x-custom", b"bad\rvalue"),
+        ]
+        with pytest.raises(h2.exceptions.ProtocolError, match=r"Illegal character"):
+            c.send_headers(1, headers)
 
     @pytest.mark.parametrize("hdr_validation_flags", hdr_validation_combos)
     def test_outbound_header_name_length(self, hdr_validation_flags) -> None:
