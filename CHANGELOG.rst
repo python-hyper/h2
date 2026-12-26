@@ -29,6 +29,9 @@ dev
 
 **Bugfixes**
 
+- A SETTINGS acknowledgement now applies only the oldest outstanding
+  SETTINGS frame, instead of also applying values from later frames that
+  the peer has not seen yet (RFC 9113, section 6.5.3). (#1368)
 - Core frames not permitted in a reserved stream's state are now treated as
   connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
