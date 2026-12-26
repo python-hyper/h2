@@ -503,8 +503,13 @@ def _validate_host_authority_header(headers: Iterable[Header]) -> Generator[Head
         msg = "Request header block does not have an :authority or Host header."
         raise ProtocolError(msg)
 
-    # If we receive both headers, they should definitely match.
-    if authority_present and host_present and authority_header_val != host_header_val:
+    # If we receive both headers, they should definitely match. Host names are
+    # case-insensitive (RFC 3986 section 6.2.2.1).
+    if (
+        authority_header_val is not None
+        and host_header_val is not None
+        and authority_header_val.lower() != host_header_val.lower()
+    ):
         msg = (
             "Request header block has mismatched :authority and "
             f"Host headers: {authority_header_val!r} / {host_header_val!r}"

@@ -43,6 +43,7 @@ dev
 - Reserve promised stream ID bytes when fragmenting outbound PUSH_PROMISE
   frames so the payload stays within the negotiated maximum frame size. (#1338)
 - Invalid ALTSVC frame stream/origin combinations are now ignored in accordance with RFC 7838 section 4.
+- ``:authority`` and ``Host`` headers that differ only in case are no longer rejected as mismatched.
 - Ignore leftover frames received after the connection has closed, instead of
   raising ``ProtocolError``. Further GOAWAY frames are still processed.
 - Dispatch unhandled ``hyperframe`` extension frame subclasses (such as
