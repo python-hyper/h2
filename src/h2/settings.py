@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import collections
 import enum
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterable, Iterator, MutableMapping
 
 from hyperframe.frame import SettingsFrame
 
@@ -162,11 +162,16 @@ class Settings(MutableMapping[SettingCodes | int, int]):
 
         :returns: A dict of {setting: ChangedSetting} that were applied.
         """
+        return self._acknowledge(self._settings)
+
+    def _acknowledge(self, keys: Iterable[SettingCodes | int]) -> dict[SettingCodes | int, ChangedSetting]:
+        """Advance only the settings carried in the acknowledged frame."""
         changed_settings: dict[SettingCodes | int, ChangedSetting] = {}
 
         # If there is more than one setting in the list, we have a setting
         # value outstanding. Update them.
-        for k, v in self._settings.items():
+        for k in keys:
+            v = self._settings[k]
             if len(v) > 1:
                 old_setting = v.popleft()
                 new_setting = v[0]
@@ -276,6 +281,18 @@ class Settings(MutableMapping[SettingCodes | int, int]):
         return val
 
     def __setitem__(self, key: SettingCodes | int, value: int) -> None:
+        self._validate(key, value)
+        self._append_value(key, value)
+
+    def _queue_frame(self, settings: dict[SettingCodes | int, int]) -> None:
+        """Validate the entire frame before queuing any of its values."""
+        for key, value in settings.items():
+            self._validate(key, value)
+        for key, value in settings.items():
+            self._append_value(key, value)
+
+    @staticmethod
+    def _validate(key: SettingCodes | int, value: int) -> None:
         invalid = _validate_setting(key, value)
         if invalid:
             msg = f"Setting {key} has invalid value {value}"
@@ -284,6 +301,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
                 error_code=invalid,
             )
 
+    def _append_value(self, key: SettingCodes | int, value: int) -> None:
         try:
             items = self._settings[key]
         except KeyError:

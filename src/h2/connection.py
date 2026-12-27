@@ -7,6 +7,7 @@ An implementation of a HTTP/2 connection.
 from __future__ import annotations
 
 import base64
+from collections import deque
 from enum import Enum, IntEnum
 from typing import TYPE_CHECKING, Any
 
@@ -453,6 +454,9 @@ class H2Connection:
             },
         )
         self.remote_settings = Settings(client=not self.config.client_side)
+        # SETTINGS ACKs carry no identifier. Keep the keys in wire order
+        # while Settings holds the proposed values (RFC 9113, section 6.5.3).
+        self._pending_settings: deque[tuple[SettingCodes | int, ...]] = deque()
 
         # The current value of the connection flow control windows on the
         # connection.
@@ -642,6 +646,8 @@ class H2Connection:
         )
 
         self._data_to_send += preamble + f.serialize(max_size=self.max_outbound_frame_size)
+        # The preface advertises already active values.
+        self._pending_settings.append(())
 
     def initiate_upgrade_connection(self, settings_header: bytes | None = None) -> bytes | None:
         """
@@ -1263,10 +1269,11 @@ class H2Connection:
             "Update connection settings to %s", new_settings,
         )
         self.state_machine.process_input(ConnectionInputs.SEND_SETTINGS)
-        self.local_settings.update(new_settings)
+        self.local_settings._queue_frame(new_settings)
         s = SettingsFrame(0)
         s.settings = new_settings
         self._prepare_for_sending([s])
+        self._pending_settings.append(tuple(new_settings))
 
     def advertise_alternative_service(self,
                                       field_value: bytes | str,
@@ -2245,7 +2252,9 @@ class H2Connection:
         """
         Handle the local settings being ACKed, update internal state.
         """
-        changes = self.local_settings.acknowledge()
+        if not self._pending_settings:
+            return {}
+        changes = self.local_settings._acknowledge(self._pending_settings.popleft())
 
         if SettingCodes.INITIAL_WINDOW_SIZE in changes:
             setting = changes[SettingCodes.INITIAL_WINDOW_SIZE]

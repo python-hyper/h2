@@ -29,6 +29,8 @@ dev
 
 **Bugfixes**
 
+- A SETTINGS acknowledgement now applies only the oldest outstanding frame's changes (RFC 9113 section 6.5.3).
+- Invalid outbound SETTINGS updates no longer leave earlier values from the same update pending.
 - Core frames not permitted in a reserved stream's state are now treated as
   connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
 - Clients now reject HEADERS frames on idle server-initiated streams that
