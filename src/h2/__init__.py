@@ -1,5 +1,5 @@
 """
-HTTP/2 protocol implementation for Python.
+Pure-Python HTTP/2 protocol implementation.
 """
 from __future__ import annotations
 

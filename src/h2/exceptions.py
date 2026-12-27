@@ -18,6 +18,12 @@ class H2Error(Exception):
 class ProtocolError(H2Error):
     """
     An action was attempted in violation of the HTTP/2 protocol.
+
+    This exception, or any subclass of it, is a connection error: h2 does not
+    distinguish between stream errors and connection errors here. The
+    connection is not in a recoverable state afterwards, so do not keep using
+    the :class:`H2Connection <h2.connection.H2Connection>` that raised it, for
+    any stream. See :ref:`handling-protocol-errors`.
     """
 
     #: The error code corresponds to this kind of Protocol Error.
@@ -49,7 +55,6 @@ class TooManyStreamsError(ProtocolError):
     An attempt was made to open a stream that would lead to too many concurrent
     streams.
     """
-
 
 
 class FlowControlError(ProtocolError):
@@ -85,7 +90,6 @@ class NoAvailableStreamIDError(ProtocolError):
 
     .. versionadded:: 2.0.0
     """
-
 
 
 class NoSuchStreamError(ProtocolError):
@@ -159,7 +163,6 @@ class UnsupportedFrameError(ProtocolError):
     .. versionchanged:: 4.0.0
        Removed deprecated KeyError parent class.
     """
-
 
 
 class RFC1122Error(H2Error):

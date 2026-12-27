@@ -7,17 +7,64 @@ dev
 **API Changes (Backward Incompatible)**
 
 - Support for Python 3.10 has been removed.
+- ``H2Connection.push_stream()`` now raises ``ProtocolError`` for a promised
+  request whose ``:method`` is not safe (only GET, HEAD, OPTIONS and TRACE may
+  be promised, RFC 9113 §8.4), and receiving such a PUSH_PROMISE is a protocol
+  error. This rejects pushes that were previously accepted.
 
 **API Changes (Backward Compatible)**
 
 - Support for Python 3.15 has been added.
+- Support graceful shutdown by the remote peer (RFC 9113, Section 6.8). After
+  a GOAWAY with error code ``NO_ERROR``, the connection enters graceful
+  shutdown: its state is ``CLOSED`` and no new local streams may be opened,
+  but frames for open streams are still processed, PING and SETTINGS frames
+  are still acknowledged, and the outbound data buffer is kept. The client and
+  server rules of the open connection still apply. A further graceful GOAWAY
+  keeps graceful shutdown active; a GOAWAY with an error code, an invalid
+  input or ``close_connection()`` ends it, and a connection that is already
+  closed is never reopened by a later GOAWAY.
+  ``H2Connection.is_in_graceful_shutdown`` reports the state.
+  ``ConnectionTerminated`` is still fired for every GOAWAY. (#1181, #1199)
 
 **Bugfixes**
 
+- Core frames not permitted in a reserved stream's state are now treated as
+  connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
+- Clients now reject HEADERS frames on idle server-initiated streams that
+  were never promised via PUSH_PROMISE, as a connection error of type
+  ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
+- RST_STREAM frames on idle streams are now treated as connection errors of
+  type ``PROTOCOL_ERROR`` (RFC 9113, sections 5.1 and 6.4), instead of being
+  silently ignored.
 - An empty header name on the outbound path now raises ``ProtocolError`` instead of ``IndexError``.
-- Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Header names on the outbound path are now checked for illegal characters (RFC 9113 section 8.2.1) and
+  raise ``ProtocolError``, as on the inbound path.
+- Header values on the outbound path are now checked for illegal characters and surrounding whitespace
+  (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
+- Request and response pseudo-header values are validated against RFC 9113, RFC 9110, RFC 3986, and
+  RFC 8441 syntax, including token methods/protocols, URI schemes and paths, nonempty authorities, and
+  three-digit status codes. CONNECT requests must include ``:authority``.
+- ``content-length`` is ignored in 2xx responses to ``CONNECT`` requests, as required by RFC 9110 section 9.3.6.
+- Ordinary CONNECT requests without an ``:authority`` containing a host and port (RFC 9113 section 8.5) now
+  raise ``ProtocolError`` instead of being accepted via a ``Host`` header or an empty/portless ``:authority``.
+- ``:authority`` and ``Host`` headers that differ only in case are no longer rejected as mismatched.
+- Server connections limit concurrent inbound CONNECT request streams to 10 by default.
+  Configure ``max_concurrent_connect_streams`` to change the limit; exceeding it raises ``DenialOfServiceError`` (RFC 9113, Section 10.5.3).
+- ``H2Connection.send_headers`` now raises ``ProtocolError`` when a server tries to open a new stream by
+  sending a HEADERS frame. Previously the stream was created regardless of connection side.
 - Pass the negotiated ``max_outbound_frame_size`` to ``Frame.serialize()`` so oversized frames are rejected before queuing.
+- Reserve priority bytes when fragmenting outbound HEADERS frames so the
+  payload stays within the negotiated maximum frame size. (#1353)
+- Reserve promised stream ID bytes when fragmenting outbound PUSH_PROMISE
+  frames so the payload stays within the negotiated maximum frame size. (#1338)
 - Invalid ALTSVC frame stream/origin combinations are now ignored in accordance with RFC 7838 section 4.
+- Ignore leftover frames received after the connection has closed, instead of
+  raising ``ProtocolError``. Further GOAWAY frames are still processed.
+- Dispatch unhandled ``hyperframe`` extension frame subclasses (such as
+  ``OriginFrame`` and ``PriorityUpdateFrame`` introduced in ``hyperframe`` 6.2)
+  to ``UnknownFrameReceived`` instead of raising ``KeyError``.
+- Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
 - Performance improvement: ``data_to_send(amount)`` removes the returned bytes in place from the outbound buffer.
 
 4.4.1 (2026-08-03)

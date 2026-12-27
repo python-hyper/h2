@@ -56,15 +56,18 @@ class SettingCodes(enum.IntEnum):
     ENABLE_CONNECT_PROTOCOL = SettingsFrame.ENABLE_CONNECT_PROTOCOL
 
 
-def _setting_code_from_int(code: int) -> SettingCodes | int:
+
+def setting_code_from_int(code: int) -> SettingCodes | int:
     """
     Given an integer setting code, returns either one of :class:`SettingCodes
     <h2.settings.SettingCodes>` or, if not present in the known set of codes,
     returns the integer directly.
     """
     try:
+        # return a proper SettingCode for known codes
         return SettingCodes(code)
     except ValueError:
+        # return an int which also implies this code is unknown
         return code
 
 
