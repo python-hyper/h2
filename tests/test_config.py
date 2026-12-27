@@ -23,6 +23,22 @@ class TestH2Config:
         assert config.client_side
         assert config.header_encoding is None
         assert isinstance(config.logger, h2.config.DummyLogger)
+        assert config.max_concurrent_connect_streams == 10
+
+    def test_max_concurrent_connect_streams_configurable(self) -> None:
+        config = h2.config.H2Configuration(max_concurrent_connect_streams=3)
+        assert config.max_concurrent_connect_streams == 3
+
+    @pytest.mark.parametrize("value", [-1, 1.5, True, "10"])
+    def test_max_concurrent_connect_streams_requires_non_negative_int(
+        self,
+        value,
+    ) -> None:
+        with pytest.raises(
+            ValueError,
+            match="max_concurrent_connect_streams must be a non-negative int",
+        ):
+            h2.config.H2Configuration(max_concurrent_connect_streams=value)
 
     boolean_config_options = [
         "client_side",

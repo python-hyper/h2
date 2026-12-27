@@ -47,6 +47,8 @@ The primary references are:
 
 * `RFC 7541`_ - HPACK: Header Compression for HTTP/2
 
+  - implemented by `python-hyper/hpack`_ library, used as dependency
+
 .. _RFC 7540: https://datatracker.ietf.org/doc/html/rfc7540
 .. _RFC 7541: https://datatracker.ietf.org/doc/html/rfc7541
 .. _RFC 9113: https://datatracker.ietf.org/doc/html/rfc9113
@@ -82,3 +84,4 @@ Authors
 
 .. _`python-hyper`: https://github.com/python-hyper
 .. _`python-hyper/h2`: https://github.com/python-hyper/h2
+.. _`python-hyper/hpack`: https://github.com/python-hyper/hpack

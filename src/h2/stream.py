@@ -1368,7 +1368,7 @@ class H2Stream:
         # headers now.
         return list(headers)
 
-    def _initialize_content_length(self, headers: Iterable[Header]) -> None:
+    def _initialize_content_length(self, headers: Iterable[Header]) -> None:  # noqa: C901
         """
         Checks the headers for a content-length header and initializes the
         _expected_content_length field from it. It's not an error for no
@@ -1377,6 +1377,15 @@ class H2Stream:
         if self.request_method == b"HEAD":
             self._expected_content_length = 0
             return
+
+        # RFC 9110 section 9.3.6: a client ignores Content-Length in a 2xx
+        # response to a CONNECT request. The tunnel carries no HTTP message
+        # body under that response; the bytes are stream data instead.
+        if self.request_method == b"CONNECT":
+            for name, value in headers:
+                if name == b":status" and value.startswith(b"2"):
+                    self._expected_content_length = None
+                    return
 
         content_length = None
 

@@ -89,7 +89,7 @@ def test_rejected_batch_preserves_pending_settings(client_side: bool) -> None:
 
 @pytest.mark.parametrize("client_side", [True, False])
 def test_valid_queued_settings_keep_order_and_unknown_codes(client_side: bool) -> None:
-    """Valid pending values retain their order and unknown setting codes."""
+    """Valid values keep queue order while peers ignore unknown setting codes."""
     sender, peer = connected_peers(client_side)
     unknown = 61
     frames = []
@@ -106,7 +106,8 @@ def test_valid_queued_settings_keep_order_and_unknown_codes(client_side: bool) -
         assert isinstance(acknowledgements[0], SettingsAcknowledged)
         assert set(acknowledgements[0].changed_settings) == {SettingCodes.HEADER_TABLE_SIZE, unknown}
         assert sender.local_settings.header_table_size == peer.remote_settings.header_table_size == value
-        assert sender.local_settings[unknown] == peer.remote_settings[unknown] == value
+        assert sender.local_settings[unknown] == value
+        assert unknown not in peer.remote_settings
 
 
 @pytest.mark.parametrize("client_side", [True, False])
