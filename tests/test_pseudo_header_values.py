@@ -223,6 +223,27 @@ def test_valid_request_pseudo_header_values_are_accepted(
     assert list(validator(headers, flags))
 
 
+@pytest.mark.parametrize(("validator", "flags"), REQUEST_VALIDATORS)
+@pytest.mark.parametrize(
+    "path",
+    [
+        b"/search?q[]=1",
+        b"/items[0]",
+        b"/a|b?filter=x|y",
+        b"/?json={%22a%22:1}",
+        b"/a^b?c=`d`",
+        b"/a\\b?c=d\\e",
+    ],
+)
+def test_unencoded_unwise_path_characters_are_accepted(
+    validator,
+    flags,
+    path,
+) -> None:
+    """Accept characters that clients commonly send without percent-encoding."""
+    assert list(validator(_request_with(b":path", path), flags))
+
+
 @pytest.mark.parametrize(("validator", "flags"), RESPONSE_VALIDATORS)
 @pytest.mark.parametrize("status", [b"100", b"200", b"204", b"599"])
 def test_three_digit_status_values_are_accepted(validator, flags, status) -> None:

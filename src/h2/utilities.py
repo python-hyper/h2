@@ -75,6 +75,10 @@ _UNRESERVED = frozenset(
     b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~",
 )
 _SUB_DELIMS = frozenset(b"!$&'()*+,;=")
+# RFC 3986 does not allow these in a path or query, but RFC 2396 only called
+# them "unwise", and browsers and HTTP clients such as httpx send them without
+# percent-encoding them (for example "/search?q[]=1" or "/a|b").
+_UNWISE = b"{}|\\^[]`"
 
 
 def _secure_headers(headers: Iterable[Header],
@@ -489,8 +493,8 @@ def _is_valid_path(path: bytes) -> bool:
         parsed_path.netloc == b"h2.invalid"
         and not parsed_path.fragment
         and parsed_target == path
-        and _is_valid_uri_component(parsed_path.path, b"/:@")
-        and _is_valid_uri_component(parsed_path.query, b"/?:@")
+        and _is_valid_uri_component(parsed_path.path, b"/:@" + _UNWISE)
+        and _is_valid_uri_component(parsed_path.query, b"/?:@" + _UNWISE)
     )
 
 

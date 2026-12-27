@@ -44,7 +44,8 @@ dev
   (RFC 9113 section 8.2.1) and raise ``ProtocolError``, as on the inbound path.
 - Request and response pseudo-header values are validated against RFC 9113, RFC 9110, RFC 3986, and
   RFC 8441 syntax, including token methods/protocols, URI schemes and paths, nonempty authorities, and
-  three-digit status codes. CONNECT requests must include ``:authority``.
+  three-digit status codes. CONNECT requests must include ``:authority``. ``:path`` values may still contain
+  the characters ``{ } | \ ^ [ ]`` and backtick without percent-encoding, as browsers and HTTP clients send them.
 - ``content-length`` is ignored in 2xx responses to ``CONNECT`` requests, as required by RFC 9110 section 9.3.6.
 - Ordinary CONNECT requests without an ``:authority`` containing a host and port (RFC 9113 section 8.5) now
   raise ``ProtocolError`` instead of being accepted via a ``Host`` header or an empty/portless ``:authority``.
