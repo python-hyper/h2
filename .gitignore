@@ -10,3 +10,5 @@ coverage.xml
 .hypothesis/
 .cache/
 _trial_temp/
+
+src/h2/_version.py

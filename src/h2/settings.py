@@ -56,15 +56,18 @@ class SettingCodes(enum.IntEnum):
     ENABLE_CONNECT_PROTOCOL = SettingsFrame.ENABLE_CONNECT_PROTOCOL
 
 
-def _setting_code_from_int(code: int) -> SettingCodes | int:
+
+def setting_code_from_int(code: int) -> SettingCodes | int:
     """
     Given an integer setting code, returns either one of :class:`SettingCodes
     <h2.settings.SettingCodes>` or, if not present in the known set of codes,
     returns the integer directly.
     """
     try:
+        # return a proper SettingCode for known codes
         return SettingCodes(code)
     except ValueError:
+        # return an int which also implies this code is unknown
         return code
 
 
@@ -278,6 +281,18 @@ class Settings(MutableMapping[SettingCodes | int, int]):
         return val
 
     def __setitem__(self, key: SettingCodes | int, value: int) -> None:
+        self._validate(key, value)
+        self._append_value(key, value)
+
+    def _queue_frame(self, settings: dict[SettingCodes | int, int]) -> None:
+        """Validate the entire frame before queuing any of its values."""
+        for key, value in settings.items():
+            self._validate(key, value)
+        for key, value in settings.items():
+            self._append_value(key, value)
+
+    @staticmethod
+    def _validate(key: SettingCodes | int, value: int) -> None:
         invalid = _validate_setting(key, value)
         if invalid:
             msg = f"Setting {key} has invalid value {value}"
@@ -286,6 +301,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
                 error_code=invalid,
             )
 
+    def _append_value(self, key: SettingCodes | int, value: int) -> None:
         try:
             items = self._settings[key]
         except KeyError:

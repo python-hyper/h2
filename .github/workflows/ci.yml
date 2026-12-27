@@ -19,8 +19,8 @@ jobs:
         - "3.15"
 
     steps:
-    - uses: actions/checkout@v6
-    - uses: actions/setup-python@v6
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install tox
@@ -38,8 +38,3 @@ jobs:
     - name: Test with tox
       run: |
         tox --parallel 0
-    - uses: codecov/codecov-action@v6
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-        files: ./coverage.xml
-        disable_search: true

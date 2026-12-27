@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from hyperframe.exceptions import InvalidDataError, InvalidFrameError
-from hyperframe.frame import ContinuationFrame, Frame, HeadersFrame, PushPromiseFrame
+from hyperframe.frame import AltSvcFrame, ContinuationFrame, Frame, HeadersFrame, PushPromiseFrame
 
 from .exceptions import FrameDataMissingError, FrameTooLargeError, ProtocolError
 
@@ -129,6 +129,8 @@ class FrameBuffer:
         if len(self._data) < 9:
             raise StopIteration
 
+        ignored_alt_svc = False
+
         try:
             f, length = Frame.parse_frame_header(memoryview(self._data[:9]))
         except (InvalidDataError, InvalidFrameError) as err:  # pragma: no cover
@@ -147,8 +149,14 @@ class FrameBuffer:
         try:
             f.parse_body(memoryview(self._data[9:9+length]))
         except InvalidDataError as err:
-            msg = "Received frame with non-compliant data"
-            raise ProtocolError(msg) from err
+            # RFC 7838 requires invalid ALTSVC stream/origin combinations to be ignored.
+            if not (
+                isinstance(f, AltSvcFrame)
+                and bool(f.stream_id) == bool(f.origin)
+            ):
+                msg = "Received frame with non-compliant data"
+                raise ProtocolError(msg) from err
+            ignored_alt_svc = True
         except InvalidFrameError as err:
             msg = "Frame data missing or invalid"
             raise FrameDataMissingError(msg) from err
@@ -163,6 +171,9 @@ class FrameBuffer:
         # Objects/bytearrayobject.c) that makes repeated deletes from the
         # front amortized O(1) per byte rather than O(len) per frame.
         del self._data[:9+length]
+
+        if ignored_alt_svc:
+            return self.__next__()
 
         # Pass the frame through the header buffer.
         new_frame = self._update_header_buffer(f)
