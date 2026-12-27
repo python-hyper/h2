@@ -475,3 +475,21 @@ class TestRFC7838Server:
                 field_value='h2=":8000"; ma=60',
                 origin=b"example.com",
             )
+
+
+def test_many_ignored_altsvc_frames_do_not_overflow_the_stack() -> None:
+    """
+    A single chunk containing thousands of ALTSVC frames that must be
+    ignored (stream ID and origin both present) is consumed without
+    recursing once per frame.
+    """
+    c = h2.connection.H2Connection()
+    c.initiate_connection()
+    c.clear_outbound_data_buffer()
+
+    origin = b"example.com"
+    payload = len(origin).to_bytes(2, "big") + origin + b'h2=":443"'
+    data = build_raw_frame(0x0A, 0, 1, payload) * 3000
+
+    assert not c.receive_data(data)
+    assert not c.data_to_send()
