@@ -557,7 +557,10 @@ class TestBasicClient:
         Sending headers that are oversized generates a stream of CONTINUATION
         frames.
         """
-        all_bytes = [chr(x).encode("latin1") for x in range(256)]
+        all_bytes = [
+            chr(x).encode("latin1")
+            for x in range(0x20, 0x7f)
+        ]
 
         large_binary_string = b"".join(
             random.choice(all_bytes) for _ in range(256)
@@ -1707,6 +1710,68 @@ class TestBasicServer:
         )
         assert c.data_to_send() == expected_frame.serialize()
 
+    def test_cannot_receive_connect_streams_over_configured_limit(
+        self,
+        frame_factory,
+    ) -> None:
+        config = h2.config.H2Configuration(
+            client_side=False,
+            header_encoding="utf-8",
+            max_concurrent_connect_streams=1,
+        )
+        c = h2.connection.H2Connection(config=config)
+        c.receive_data(frame_factory.preamble())
+        connect_headers = [
+            (":method", "CONNECT"),
+            (":authority", "example.com:443"),
+        ]
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=1,
+            headers=connect_headers,
+        ).serialize())
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=3,
+            headers=self.example_request_headers,
+        ).serialize())
+
+        with pytest.raises(h2.exceptions.DenialOfServiceError):
+            c.receive_data(frame_factory.build_headers_frame(
+                stream_id=5,
+                headers=connect_headers,
+            ).serialize())
+
+        expected_frame = frame_factory.build_goaway_frame(
+            last_stream_id=3,
+            error_code=h2.errors.ErrorCodes.ENHANCE_YOUR_CALM,
+        )
+        assert c.data_to_send() == expected_frame.serialize()
+
+    def test_closed_connect_stream_releases_configured_limit(
+        self,
+        frame_factory,
+    ) -> None:
+        config = h2.config.H2Configuration(
+            client_side=False,
+            header_encoding="utf-8",
+            max_concurrent_connect_streams=1,
+        )
+        c = h2.connection.H2Connection(config=config)
+        c.receive_data(frame_factory.preamble())
+        connect_headers = [
+            (":method", "CONNECT"),
+            (":authority", "example.com:443"),
+        ]
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=1,
+            headers=connect_headers,
+        ).serialize())
+        c.receive_data(frame_factory.build_rst_stream_frame(stream_id=1).serialize())
+
+        c.receive_data(frame_factory.build_headers_frame(
+            stream_id=3,
+            headers=connect_headers,
+        ).serialize())
+
     def test_can_receive_trailers(self, frame_factory) -> None:
         """
         When two HEADERS blocks are received in the same stream from a
@@ -1817,6 +1882,115 @@ class TestBasicServer:
         assert isinstance(events[0], h2.events.UnknownFrameReceived)
         assert isinstance(events[0].frame, hyperframe.frame.ExtensionFrame)
 
+    @pytest.mark.parametrize("client_side", [True, False])
+    @pytest.mark.parametrize(
+        ("frame_type", "payload", "expected_cls_name"),
+        [
+            # RFC 8336 ORIGIN frame (0x0c)
+            (0x0C, b"\x00\x13https://example.com", "OriginFrame"),
+            # RFC 9218 PRIORITY_UPDATE frame (0x10)
+            (0x10, b"\x00\x00\x00\x01u=0", "PriorityUpdateFrame"),
+        ],
+    )
+    def test_unhandled_hyperframe_extension_frames_emit_unknown_frame_received(
+        self,
+        frame_factory,
+        client_side,
+        frame_type,
+        payload,
+        expected_cls_name,
+    ) -> None:
+        """
+        Extension frames parsed into dedicated hyperframe Frame subclasses
+        that h2 does not implement (such as ORIGIN and PRIORITY_UPDATE) must
+        be ignored and emitted as UnknownFrameReceived per RFC 9113 Section 5.5,
+        without raising KeyError or disrupting subsequent frames.
+        """
+        config = h2.config.H2Configuration(client_side=client_side)
+        c = h2.connection.H2Connection(config=config)
+        c.initiate_connection()
+        if not client_side:
+            c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        raw_frame = helpers.build_raw_frame(frame_type, 0, 0, payload)
+        events = c.receive_data(raw_frame)
+
+        assert not c.data_to_send()
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.UnknownFrameReceived)
+        expected_cls = getattr(
+            hyperframe.frame,
+            expected_cls_name,
+            hyperframe.frame.ExtensionFrame,
+        )
+        assert isinstance(events[0].frame, expected_cls)
+
+        # Connection must remain usable after receiving the extension frame.
+        ping = frame_factory.build_ping_frame(b"12345678")
+        follow_up_events = c.receive_data(ping.serialize())
+        assert len(follow_up_events) == 1
+        assert isinstance(follow_up_events[0], h2.events.PingReceived)
+        assert follow_up_events[0].ping_data == b"12345678"
+
+    def test_unregistered_frame_subclass_falls_back_to_unknown_frame(
+        self, frame_factory,
+    ) -> None:
+        """
+        Any Frame subclass absent from the dispatch table falls back to
+        UnknownFrameReceived.
+        """
+        class CustomFrame(hyperframe.frame.Frame):
+            type = 0xFE
+
+            def serialize_body(self) -> bytes:
+                return b""
+
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        frame = CustomFrame(stream_id=0)
+        events = c._receive_frame(frame)
+
+        assert not c.data_to_send()
+        assert len(events) == 1
+        assert isinstance(events[0], h2.events.UnknownFrameReceived)
+        assert events[0].frame is frame
+
+    @pytest.mark.parametrize(
+        ("frame_type", "payload"),
+        [
+            (0x0C, b"\x00\x13https://example.com"),
+            (0x10, b"\x00\x00\x00\x01u=0"),
+        ],
+    )
+    def test_unhandled_extension_frame_rejected_mid_header_block(
+        self, frame_factory, frame_type, payload,
+    ) -> None:
+        """
+        RFC 9113 Section 6.2/6.10 forbids interleaving any frame, including
+        extension frames, between HEADERS and CONTINUATION.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        hf = frame_factory.build_headers_frame(self.example_request_headers)
+        hf.flags.remove("END_HEADERS")
+        c.receive_data(hf.serialize())
+
+        interleaved = helpers.build_raw_frame(frame_type, 0, 0, payload)
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.receive_data(interleaved)
+
+        expected = frame_factory.build_goaway_frame(
+            last_stream_id=0,
+            error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == expected.serialize()
+
     def test_can_send_goaway_repeatedly(self, frame_factory) -> None:
         """
         We can send a GOAWAY frame as many times as we like.
@@ -1926,6 +2100,26 @@ class TestBasicServer:
 
         assert isinstance(event, h2.events.ConnectionTerminated)
         assert event.additional_data == additional_data
+
+    def test_unknown_settings_are_not_stored(self, frame_factory) -> None:
+        """
+        Unknown settings are reported in the event but not kept.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        stored = len(c.remote_settings)
+
+        for first in (100, 110):
+            f = frame_factory.build_settings_frame(
+                dict.fromkeys(range(first, first + 10), 1),
+            )
+            events = c.receive_data(f.serialize())
+            assert isinstance(events[0], h2.events.RemoteSettingsChanged)
+            assert len(events[0].changed_settings) == 10
+            assert events[0].changed_settings[first].new_value == 1
+
+        assert len(c.remote_settings) == stored
+        assert 100 not in c.remote_settings
 
     def test_receiving_goaway_frame_with_unknown_error(self, frame_factory) -> None:
         """

@@ -1315,10 +1315,16 @@ class H2Stream:
 
         # Slice into blocks of max_outbound_frame_size. A HEADERS frame with
         # priority carries a 4-byte depends_on/exclusive value and a 1-byte
-        # weight inside its payload, so those bytes must fit in its block too.
+        # weight inside its payload, and a PUSH_PROMISE frame carries a 4-byte
+        # promised stream ID, so those bytes must fit in the first block too.
         # Outbound header frames are not padded; revisit this if they are.
         frame_size = self.max_outbound_frame_size
-        reserved_bytes = 5 if priority_present else 0
+        if priority_present:
+            reserved_bytes = 5
+        elif isinstance(first_frame, PushPromiseFrame):
+            reserved_bytes = 4
+        else:
+            reserved_bytes = 0
         first_frame_size = frame_size - reserved_bytes
         header_blocks = [encoded_headers[0:first_frame_size]]
         header_blocks.extend(
@@ -1362,7 +1368,7 @@ class H2Stream:
         # headers now.
         return list(headers)
 
-    def _initialize_content_length(self, headers: Iterable[Header]) -> None:
+    def _initialize_content_length(self, headers: Iterable[Header]) -> None:  # noqa: C901
         """
         Checks the headers for a content-length header and initializes the
         _expected_content_length field from it. It's not an error for no
@@ -1371,6 +1377,15 @@ class H2Stream:
         if self.request_method == b"HEAD":
             self._expected_content_length = 0
             return
+
+        # RFC 9110 section 9.3.6: a client ignores Content-Length in a 2xx
+        # response to a CONNECT request. The tunnel carries no HTTP message
+        # body under that response; the bytes are stream data instead.
+        if self.request_method == b"CONNECT":
+            for name, value in headers:
+                if name == b":status" and value.startswith(b"2"):
+                    self._expected_content_length = None
+                    return
 
         content_length = None
 

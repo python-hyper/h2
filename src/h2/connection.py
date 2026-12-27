@@ -17,7 +17,6 @@ from hyperframe.frame import (
     AltSvcFrame,
     ContinuationFrame,
     DataFrame,
-    ExtensionFrame,
     Frame,
     GoAwayFrame,
     HeadersFrame,
@@ -60,8 +59,8 @@ from .exceptions import (
     TooManyStreamsError,
 )
 from .frame_buffer import FrameBuffer
-from .settings import ChangedSetting, SettingCodes, Settings
-from .stream import H2Stream, StreamClosedBy
+from .settings import ChangedSetting, SettingCodes, Settings, setting_code_from_int
+from .stream import H2Stream, StreamClosedBy, StreamState
 from .utilities import (
     SizeLimitDict,
     guard_increment_window,
@@ -110,8 +109,8 @@ class ConnectionInputs(Enum):
 
 
 class AllowedStreamIDs(IntEnum):
-    EVEN = 0
-    ODD = 1
+    SERVER_INITIATED = EVEN = 0
+    CLIENT_INITIATED = ODD = 1
 
 
 class H2ConnectionStateMachine:
@@ -375,6 +374,9 @@ class H2Connection:
     constraints of those state machines are met as well. Attempts to create
     frames that cannot be sent will raise a ``ProtocolError``.
 
+    Do not keep using the connection after any of its methods raised a
+    ``ProtocolError``. See :ref:`handling-protocol-errors`.
+
     .. versionchanged:: 2.3.0
        Added the ``header_encoding`` keyword argument.
 
@@ -485,6 +487,7 @@ class H2Connection:
         self._closed_streams: dict[int, StreamClosedBy | None] = SizeLimitDict(
             size_limit=self.MAX_CLOSED_STREAMS,
         )
+        self._active_connect_streams: set[int] = set()
 
         # The flow control window manager for the connection.
         self._inbound_flow_control_window_manager = WindowManager(
@@ -504,7 +507,6 @@ class H2Connection:
             GoAwayFrame: self._receive_goaway_frame,
             ContinuationFrame: self._receive_naked_continuation,
             AltSvcFrame: self._receive_alt_svc_frame,
-            ExtensionFrame: self._receive_unknown_frame,
         }
 
     def _prepare_for_sending(self, frames: list[Frame]) -> None:
@@ -519,6 +521,8 @@ class H2Connection:
         A common method of counting number of open streams. Returns the number
         of streams that are open *and* that have (stream ID % 2) == remainder.
         While it iterates, also deletes any closed streams.
+        Server-initiated streams are even-numbered.
+        Client-initiated streams are odd-numbered.
         """
         count = 0
         to_delete = []
@@ -710,7 +714,7 @@ class H2Connection:
         self.state_machine.process_input(connection_input)
 
         # Set up stream 1.
-        self._begin_new_stream(stream_id=1, allowed_ids=AllowedStreamIDs.ODD)
+        self._begin_new_stream(stream_id=1, allowed_ids=AllowedStreamIDs.CLIENT_INITIATED)
         self.streams[1].upgrade(self.config.client_side)
         return frame_data
 
@@ -1155,12 +1159,12 @@ class H2Connection:
         # easiest way to do that is to assert that the stream_id is not even:
         # this shortcut works because only servers can push and the state
         # machine will enforce this.
-        if (stream_id % 2) == 0:
+        if (stream_id % 2) == AllowedStreamIDs.SERVER_INITIATED:
             msg = "Cannot recursively push streams."
             raise ProtocolError(msg)
 
         new_stream = self._begin_new_stream(
-            promised_stream_id, AllowedStreamIDs.EVEN,
+            promised_stream_id, AllowedStreamIDs.SERVER_INITIATED,
         )
         self.streams[promised_stream_id] = new_stream
 
@@ -1643,6 +1647,9 @@ class H2Connection:
         :type data: An object implementing the buffer protocol.
         :returns: A list of events that the remote peer triggered by sending
             this data.
+        :raises ProtocolError: If the remote peer violated the protocol. A
+            GOAWAY frame has then been prepared: send the result of
+            :meth:`data_to_send` and close the underlying connection.
         """
         self.config.logger.trace(
             "Process received data on connection. Received data: %r", data,
@@ -1688,9 +1695,18 @@ class H2Connection:
             and not isinstance(frame, GoAwayFrame)
         ):
             return []
+        self._validate_reserved_stream_frame(frame)
+
         try:
-            # I don't love using __class__ here, maybe reconsider it.
-            frames, events = self._frame_dispatch_table[frame.__class__](frame)
+            # Dispatch frames we explicitly handle; any other frame type
+            # (ExtensionFrame or dedicated hyperframe extension subclasses such
+            # as OriginFrame or PriorityUpdateFrame) falls back to
+            # _receive_unknown_frame per RFC 9113 Section 5.5.
+            handler = self._frame_dispatch_table.get(
+                frame.__class__,
+                self._receive_unknown_frame,
+            )
+            frames, events = handler(frame)
         except StreamClosedError as e:
             # If the stream was closed by RST_STREAM, we just send a RST_STREAM
             # to the remote peer. Otherwise, this is a connection error, and so
@@ -1728,6 +1744,31 @@ class H2Connection:
 
         return events
 
+    def _validate_reserved_stream_frame(self, frame: Frame) -> None:
+        """Enforce RFC 9113 §5.1 for core stream frames in reserved states."""
+        # Extensions retain their own dispatch rules, and the frame buffer
+        # handles CONTINUATION before the completed header block reaches us.
+        if not isinstance(frame, (
+            DataFrame, HeadersFrame, PriorityFrame, PushPromiseFrame,
+            RstStreamFrame, WindowUpdateFrame,
+        )):
+            return
+
+        stream = self.streams.get(frame.stream_id)
+        if stream is None:
+            return
+
+        state = stream.state_machine.state
+        if (
+            state == StreamState.RESERVED_LOCAL
+            and not isinstance(frame, (RstStreamFrame, PriorityFrame, WindowUpdateFrame))
+        ) or (
+            state == StreamState.RESERVED_REMOTE
+            and not isinstance(frame, (HeadersFrame, RstStreamFrame, PriorityFrame))
+        ):
+            msg = f"Received {frame.__class__.__name__} on reserved stream"
+            raise ProtocolError(msg)
+
     def _terminate_connection(self, error_code: ErrorCodes) -> None:
         """
         Terminate the connection early. Used in error handling blocks to send
@@ -1746,6 +1787,19 @@ class H2Connection:
         # If necessary, check we can open the stream. Also validate that the
         # stream ID is valid.
         if frame.stream_id not in self.streams:
+            if (
+                self.config.client_side
+                and frame.stream_id % 2 == AllowedStreamIDs.SERVER_INITIATED
+                and frame.stream_id > self.highest_inbound_stream_id
+            ):
+                # A server-initiated stream can only be opened by
+                # PUSH_PROMISE; HEADERS on an idle stream is a connection
+                # error of type PROTOCOL_ERROR (RFC 9113 Section 5.1).
+                msg = (
+                    "Received HEADERS on idle server-initiated stream "
+                    "without PUSH_PROMISE"
+                )
+                raise ProtocolError(msg)
             max_open_streams = self.local_settings.max_concurrent_streams
             value = self.open_inbound_streams # take a copy due to the property accessor having side affects
             if (value + 1) > max_open_streams:
@@ -1755,7 +1809,23 @@ class H2Connection:
         # Let's decode the headers. We handle headers as bytes internally up
         # until we hang them off the event, at which point we may optionally
         # convert them to unicode.
-        headers = _decode_headers(self.decoder, frame.data)
+        headers = list(_decode_headers(self.decoder, frame.data))
+        is_new_connect_request = (
+            not self.config.client_side
+            and frame.stream_id not in self.streams
+            and any(
+                name == b":method" and value == b"CONNECT"
+                for name, value in headers
+            )
+        )
+        if is_new_connect_request:
+            active_connect_streams = self._count_active_connect_streams()
+            if active_connect_streams >= self.config.max_concurrent_connect_streams:
+                msg = (
+                    "Maximum concurrent CONNECT streams exceeded: "
+                    f"{self.config.max_concurrent_connect_streams}"
+                )
+                raise DenialOfServiceError(msg)
 
         events = self.state_machine.process_input(
             ConnectionInputs.RECV_HEADERS,
@@ -1768,6 +1838,8 @@ class H2Connection:
             "END_STREAM" in frame.flags,
             self.config.header_encoding,
         )
+        if is_new_connect_request and stream.open:
+            self._active_connect_streams.add(frame.stream_id)
 
         if "PRIORITY" in frame.flags:
             p_frames, p_events = self._receive_priority_frame(frame)
@@ -1779,6 +1851,17 @@ class H2Connection:
             assert not p_frames
 
         return frames, events + stream_events
+
+    def _count_active_connect_streams(self) -> int:
+        """
+        Count CONNECT streams that remain open, discarding closed stream IDs.
+        """
+        self._active_connect_streams = {
+            stream_id
+            for stream_id in self._active_connect_streams
+            if (stream := self.streams.get(stream_id)) is not None and stream.open
+        }
+        return len(self._active_connect_streams)
 
     def _receive_push_promise_frame(self, frame: PushPromiseFrame) -> tuple[list[Frame], list[Event]]:
         """
@@ -1821,7 +1904,7 @@ class H2Connection:
         # easiest way to do that is to assert that the stream_id is not even:
         # this shortcut works because only servers can push and the state
         # machine will enforce this.
-        if (frame.stream_id % 2) == 0:
+        if (frame.stream_id % 2) == AllowedStreamIDs.SERVER_INITIATED:
             msg = "Cannot recursively push streams."
             raise ProtocolError(msg)
 
@@ -1840,7 +1923,7 @@ class H2Connection:
             return [f], events
 
         new_stream = self._begin_new_stream(
-            frame.promised_stream_id, AllowedStreamIDs.EVEN,
+            frame.promised_stream_id, AllowedStreamIDs.SERVER_INITIATED,
         )
         self.streams[frame.promised_stream_id] = new_stream
         new_stream.remotely_pushed(pushed_headers)
@@ -1924,10 +2007,27 @@ class H2Connection:
             events.append(ack_event)
             return [], events
 
-        # Add the new settings.
+        # RFC 9113 section 6.5.2: An endpoint that receives a SETTINGS frame with
+        # any unknown or unsupported identifier MUST ignore that setting.
+
+        # RFC 9113 section 6.5.3: Unsupported settings MUST be ignored.
+
+        # RFC 9113 section 10.5: The SETTINGS frame might also be abused to cause
+        # a peer to expend additional processing time. This might be done by
+        # pointlessly changing settings, sending multiple undefined settings, or
+        # changing the same setting multiple times in the same frame.
+
         for setting, value in frame.settings.items():
             self.remote_settings.validate_received_setting(setting, value)
-        self.remote_settings.update(frame.settings)
+
+        # Add the new settings - but only the ones we know about.
+        # After parsing the frame, we already get a coalesced version with only a
+        # single value remaining per code. The last one wins.
+        self.remote_settings.update({
+            setting: value for setting, value in frame.settings.items()
+            if isinstance(setting_code_from_int(setting), SettingCodes)
+        })
+
         events.append(
             RemoteSettingsChanged.from_settings(
                 self.remote_settings, frame.settings,
@@ -2004,8 +2104,11 @@ class H2Connection:
         )
         try:
             stream = self._get_stream_by_id(frame.stream_id)
-        except NoSuchStreamError:
-            # The stream is missing. That's ok, we just do nothing here.
+        except StreamClosedError:
+            # The stream existed and is now closed. That's ok, we just do
+            # nothing here. A never-opened (idle) stream raises plain
+            # NoSuchStreamError instead, which propagates as a connection
+            # error of type PROTOCOL_ERROR (RFC 9113 Sections 5.1, 6.4).
             stream_frames: list[Frame] = []
             stream_events: list[Event] = []
         else:
@@ -2122,13 +2225,13 @@ class H2Connection:
 
         return frames, events
 
-    def _receive_unknown_frame(self, frame: ExtensionFrame) -> tuple[list[Frame], list[Event]]:
+    def _receive_unknown_frame(self, frame: Frame) -> tuple[list[Frame], list[Event]]:
         """
         We have received a frame that we do not understand. This is almost
         certainly an extension frame, though it's impossible to be entirely
         sure.
 
-        RFC 7540 § 5.5 says that we MUST ignore unknown frame types: so we
+        RFC 9113 § 5.5 says that we MUST ignore unknown frame types: so we
         do. We do notify the user that we received one, however.
         """
         # All we do here is log.

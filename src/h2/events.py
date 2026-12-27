@@ -14,7 +14,7 @@ import binascii
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .settings import ChangedSetting, SettingCodes, Settings, _setting_code_from_int
+from .settings import ChangedSetting, SettingCodes, Settings, setting_code_from_int
 
 if TYPE_CHECKING:  # pragma: no cover
     from hpack.struct import Header
@@ -323,11 +323,16 @@ class DataReceived(Event):
 @dataclass(**kw_only)
 class WindowUpdated(Event):
     """
-    The WindowUpdated event is fired whenever a flow control window changes
-    size. HTTP/2 defines flow control windows for connections and streams: this
+    The WindowUpdated event is fired when a WINDOW_UPDATE frame is received.
+    HTTP/2 defines flow control windows for connections and streams: this
     event fires for both connections and streams. The event carries the ID of
     the stream to which it applies (set to zero if the window update applies to
     the connection), and the delta in the window size.
+
+    Changes to stream windows caused by SETTINGS_INITIAL_WINDOW_SIZE are
+    reported by :class:`RemoteSettingsChanged`, for settings received from the
+    peer or :class:`SettingsAcknowledged` for acknowledgment of settings sent
+    locally, not by this event.
     """
 
     stream_id: int
@@ -386,7 +391,7 @@ class RemoteSettingsChanged(Event):
         """
         e = cls()
         for setting, new_value in new_settings.items():
-            s = _setting_code_from_int(setting)
+            s = setting_code_from_int(setting)
             original_value = old_settings.get(s)
             change = ChangedSetting(s, original_value, new_value)
             e.changed_settings[s] = change
