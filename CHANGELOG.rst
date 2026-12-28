@@ -29,6 +29,8 @@ dev
 
 **Bugfixes**
 
+- Local settings updates rejected with ``InvalidSettingsValueError`` no longer
+  leave unsent values queued for a later SETTINGS acknowledgement.
 - Core frames not permitted in a reserved stream's state are now treated as
   connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
 - Clients now reject HEADERS frames on idle server-initiated streams that
