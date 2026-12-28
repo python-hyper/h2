@@ -3,6 +3,8 @@ Test the RFC 7838 ALTSVC support.
 """
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 import h2.config
@@ -475,3 +477,32 @@ class TestRFC7838Server:
                 field_value='h2=":8000"; ma=60',
                 origin=b"example.com",
             )
+
+
+def test_many_ignored_altsvc_frames_do_not_overflow_the_stack() -> None:
+    """
+    A chunk of ALTSVC frames that must be ignored (stream ID and origin
+    both present) is consumed without recursing once per frame. Lowering
+    the recursion limit keeps the frame count small: recursing once per
+    frame would exceed the headroom left below the limit.
+    """
+    c = h2.connection.H2Connection()
+    c.initiate_connection()
+    c.clear_outbound_data_buffer()
+
+    origin = b"example.com"
+    payload = len(origin).to_bytes(2, "big") + origin + b'h2=":443"'
+    data = build_raw_frame(0x0A, 0, 1, payload) * 200
+
+    depth = 0
+    frame = sys._getframe()
+    while frame is not None:
+        depth += 1
+        frame = frame.f_back
+    old_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(depth + 50)
+    try:
+        assert not c.receive_data(data)
+    finally:
+        sys.setrecursionlimit(old_limit)
+    assert not c.data_to_send()

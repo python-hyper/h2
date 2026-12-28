@@ -124,6 +124,16 @@ class FrameBuffer:
         return self
 
     def __next__(self) -> Frame:
+        # Loop rather than recurse for frames that are not yielded
+        # (ignored ALTSVC frames, header-block fragments): a single chunk
+        # may contain arbitrarily many of them, and recursing once per
+        # frame would overflow the stack.
+        while True:
+            frame = self._read_next_frame()
+            if frame is not None:
+                return frame
+
+    def _read_next_frame(self) -> Frame | None:
         # First, check that we have enough data to successfully parse the
         # next frame header. If not, bail. Otherwise, parse it.
         if len(self._data) < 9:
@@ -173,14 +183,11 @@ class FrameBuffer:
         del self._data[:9+length]
 
         if ignored_alt_svc:
-            return self.__next__()
+            return None
 
         # Pass the frame through the header buffer.
         new_frame = self._update_header_buffer(f)
 
-        # If we got a frame we didn't understand or shouldn't yield, rather
-        # than return None it'd be better if we just tried to get the next
-        # frame in the sequence instead. Recurse back into ourselves to do
-        # that. This is safe because the amount of work we have to do here is
-        # strictly bounded by the length of the buffer.
-        return new_frame if new_frame is not None else self.__next__()
+        # Frames that shouldn't be yielded (header-block fragments) come
+        # back as None; __next__ then reads the following frame.
+        return new_frame
