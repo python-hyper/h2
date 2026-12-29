@@ -106,6 +106,7 @@ class ConnectionInputs(Enum):
     SEND_ALTERNATIVE_SERVICE = 18  # Added in 2.3.0
     RECV_ALTERNATIVE_SERVICE = 19  # Added in 2.3.0
     RECV_GRACEFUL_GOAWAY = 20  # Added in 4.5.0
+    SEND_GRACEFUL_GOAWAY = 21  # Added in 4.6.0
 
 
 class AllowedStreamIDs(IntEnum):
@@ -134,18 +135,28 @@ class H2ConnectionStateMachine:
     # and immediately causes a transition to ``closed``.
 
     # During graceful shutdown: the state the connection would be in had the
-    # GOAWAY not arrived (IDLE, CLIENT_OPEN or SERVER_OPEN). It keeps the
-    # normal client and server rules in force. None otherwise.
+    # GOAWAY not been sent or received (IDLE, CLIENT_OPEN or SERVER_OPEN). It
+    # keeps the normal client and server rules in force. None otherwise.
     _graceful_shutdown_state: ConnectionState | None
+    _local_graceful_shutdown: bool
+    _remote_graceful_shutdown: bool
 
-    def _start_graceful_shutdown(self, previous_state: ConnectionState) -> list[Event]:
+    def _start_remote_graceful_shutdown(self, previous_state: ConnectionState) -> list[Event]:
         """
-        Enter graceful shutdown after receiving GOAWAY(NO_ERROR) from the peer,
-        preserving ``previous_state`` so normal client/server rules stay in
-        force while already-open streams finish.
+        Enter graceful shutdown after receiving GOAWAY(NO_ERROR) from the peer.
         """
         assert previous_state is not ConnectionState.CLOSED
         self._graceful_shutdown_state = previous_state
+        self._remote_graceful_shutdown = True
+        return []
+
+    def _start_local_graceful_shutdown(self, previous_state: ConnectionState) -> list[Event]:
+        """
+        Enter graceful shutdown after sending GOAWAY(NO_ERROR).
+        """
+        assert previous_state is not ConnectionState.CLOSED
+        self._graceful_shutdown_state = previous_state
+        self._local_graceful_shutdown = True
         return []
 
     _transitions: dict[
@@ -171,10 +182,12 @@ class H2ConnectionStateMachine:
             (None, ConnectionState.IDLE),
         (ConnectionState.IDLE, ConnectionInputs.SEND_GOAWAY):
             (None, ConnectionState.CLOSED),
+        (ConnectionState.IDLE, ConnectionInputs.SEND_GRACEFUL_GOAWAY):
+            (_start_local_graceful_shutdown, ConnectionState.CLOSED),
         (ConnectionState.IDLE, ConnectionInputs.RECV_GOAWAY):
             (None, ConnectionState.CLOSED),
         (ConnectionState.IDLE, ConnectionInputs.RECV_GRACEFUL_GOAWAY):
-            (_start_graceful_shutdown, ConnectionState.CLOSED),
+            (_start_remote_graceful_shutdown, ConnectionState.CLOSED),
         (ConnectionState.IDLE, ConnectionInputs.SEND_PRIORITY):
             (None, ConnectionState.IDLE),
         (ConnectionState.IDLE, ConnectionInputs.RECV_PRIORITY):
@@ -191,6 +204,8 @@ class H2ConnectionStateMachine:
             (None, ConnectionState.CLIENT_OPEN),
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.SEND_GOAWAY):
             (None, ConnectionState.CLOSED),
+        (ConnectionState.CLIENT_OPEN, ConnectionInputs.SEND_GRACEFUL_GOAWAY):
+            (_start_local_graceful_shutdown, ConnectionState.CLOSED),
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.SEND_WINDOW_UPDATE):
             (None, ConnectionState.CLIENT_OPEN),
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.SEND_PING):
@@ -208,7 +223,7 @@ class H2ConnectionStateMachine:
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.RECV_GOAWAY):
             (None, ConnectionState.CLOSED),
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.RECV_GRACEFUL_GOAWAY):
-            (_start_graceful_shutdown, ConnectionState.CLOSED),
+            (_start_remote_graceful_shutdown, ConnectionState.CLOSED),
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.RECV_WINDOW_UPDATE):
             (None, ConnectionState.CLIENT_OPEN),
         (ConnectionState.CLIENT_OPEN, ConnectionInputs.RECV_PING):
@@ -234,6 +249,8 @@ class H2ConnectionStateMachine:
             (None, ConnectionState.SERVER_OPEN),
         (ConnectionState.SERVER_OPEN, ConnectionInputs.SEND_GOAWAY):
             (None, ConnectionState.CLOSED),
+        (ConnectionState.SERVER_OPEN, ConnectionInputs.SEND_GRACEFUL_GOAWAY):
+            (_start_local_graceful_shutdown, ConnectionState.CLOSED),
         (ConnectionState.SERVER_OPEN, ConnectionInputs.SEND_WINDOW_UPDATE):
             (None, ConnectionState.SERVER_OPEN),
         (ConnectionState.SERVER_OPEN, ConnectionInputs.SEND_PING):
@@ -249,7 +266,7 @@ class H2ConnectionStateMachine:
         (ConnectionState.SERVER_OPEN, ConnectionInputs.RECV_GOAWAY):
             (None, ConnectionState.CLOSED),
         (ConnectionState.SERVER_OPEN, ConnectionInputs.RECV_GRACEFUL_GOAWAY):
-            (_start_graceful_shutdown, ConnectionState.CLOSED),
+            (_start_remote_graceful_shutdown, ConnectionState.CLOSED),
         (ConnectionState.SERVER_OPEN, ConnectionInputs.RECV_WINDOW_UPDATE):
             (None, ConnectionState.SERVER_OPEN),
         (ConnectionState.SERVER_OPEN, ConnectionInputs.RECV_PING):
@@ -278,15 +295,10 @@ class H2ConnectionStateMachine:
             (None, ConnectionState.CLOSED),
     }
 
-    # Inputs that stay valid in the CLOSED state while the connection is in
-    # graceful shutdown after the remote peer sent GOAWAY(NO_ERROR).
-    # RFC 9113, Section 6.8: streams that were already open may still
-    # complete, and only the *receiver* of the GOAWAY is barred from opening
-    # new streams. SEND_PUSH_PROMISE is therefore absent (and H2Connection
-    # refuses new local streams via send_headers()), whereas inputs from the
-    # GOAWAY sender — including RECV_PUSH_PROMISE and peer-initiated
-    # RECV_HEADERS — remain valid. An input is accepted only if the open
-    # connection would also accept it (see _graceful_shutdown_state).
+    # Inputs that stay valid in the CLOSED state while graceful shutdown is
+    # active. New local streams are rejected by H2Connection; this list keeps
+    # ordinary traffic on open streams and incoming streams that raced with a
+    # GOAWAY valid. Inputs must also be valid in the connection's shadow state.
     _graceful_shutdown_inputs = frozenset({
         ConnectionInputs.SEND_HEADERS,
         ConnectionInputs.SEND_DATA,
@@ -310,17 +322,25 @@ class H2ConnectionStateMachine:
     def __init__(self) -> None:
         self.state = ConnectionState.IDLE
         self._graceful_shutdown_state = None
+        self._local_graceful_shutdown = False
+        self._remote_graceful_shutdown = False
 
     @property
     def is_in_graceful_shutdown(self) -> bool:
         """
-        Whether the connection is in graceful shutdown: the remote peer sent a
-        GOAWAY with error code ``NO_ERROR``, so the state is CLOSED and this
-        side may not open new streams, but frames for open streams are still
-        processed. The peer that sent the GOAWAY may still open streams
-        (RFC 9113, Section 6.8).
+        Whether either endpoint initiated graceful shutdown.
         """
-        return self._graceful_shutdown_state is not None
+        return self._local_graceful_shutdown or self._remote_graceful_shutdown
+
+    @property
+    def is_locally_in_graceful_shutdown(self) -> bool:
+        """Whether this endpoint has sent a graceful GOAWAY."""
+        return self._local_graceful_shutdown
+
+    def _end_graceful_shutdown(self) -> None:
+        self._graceful_shutdown_state = None
+        self._local_graceful_shutdown = False
+        self._remote_graceful_shutdown = False
 
     def process_input(self, input_: ConnectionInputs) -> list[Event]:
         """
@@ -332,19 +352,19 @@ class H2ConnectionStateMachine:
 
         if self.is_in_graceful_shutdown:
             if input_ is ConnectionInputs.RECV_GRACEFUL_GOAWAY:
+                self._remote_graceful_shutdown = True
+                return []
+            if input_ is ConnectionInputs.SEND_GRACEFUL_GOAWAY:
+                self._local_graceful_shutdown = True
                 return []
             assert self._graceful_shutdown_state is not None
             transition = self._transitions.get((self._graceful_shutdown_state, input_))
             if input_ in self._graceful_shutdown_inputs and transition is not None:
                 self._graceful_shutdown_state = transition[1]
                 return []
-            # Anything else (a non-graceful GOAWAY, or an input the open
-            # connection would also reject) ends graceful shutdown. self.state
-            # is already CLOSED and _transitions has no path back out of
-            # CLOSED, so falling through either handles a GOAWAY (staying
-            # CLOSED) or raises ProtocolError.
+            # A non-graceful GOAWAY or invalid input ends graceful shutdown.
             assert self.state is ConnectionState.CLOSED
-            self._graceful_shutdown_state = None
+            self._end_graceful_shutdown()
 
         try:
             func, target_state = self._transitions[(self.state, input_)]
@@ -416,6 +436,7 @@ class H2Connection:
 
     def __init__(self, config: H2Configuration | None = None) -> None:
         self.state_machine = H2ConnectionStateMachine()
+        self._local_graceful_shutdown_last_stream_id: int | None = None
         self.streams: dict[int, H2Stream] = {}
         self.highest_inbound_stream_id = 0
         self.highest_outbound_stream_id = 0
@@ -568,12 +589,13 @@ class H2Connection:
     @property
     def is_in_graceful_shutdown(self) -> bool:
         """
-        Whether the connection is in graceful shutdown after receiving a
-        GOAWAY frame with error code ``NO_ERROR`` from the remote peer
-        (RFC 9113, Section 6.8). While ``True``, no new local streams may be
-        opened, but frames for already-open streams are still processed.
+        Whether either endpoint has initiated graceful shutdown (RFC 9113,
+        Section 6.8). While ``True``, no new local streams may be opened, but
+        frames for open streams are still processed.
 
         .. versionadded:: 4.5.0
+        .. versionchanged:: 4.6.0
+           Also true after this endpoint initiates graceful shutdown.
         """
         return self.state_machine.is_in_graceful_shutdown
 
@@ -725,10 +747,7 @@ class H2Connection:
         for the streams that are already open.
         """
         if self.is_in_graceful_shutdown:
-            msg = (
-                f"Cannot open stream {stream_id}: the remote peer sent GOAWAY, "
-                "so no new streams may be opened"
-            )
+            msg = f"Cannot open stream {stream_id} during graceful shutdown"
             raise ProtocolError(msg)
 
     def _get_or_create_stream(self, stream_id: int, allowed_ids: AllowedStreamIDs) -> H2Stream:
@@ -1216,15 +1235,47 @@ class H2Connection:
         frames = stream.reset_stream(error_code)
         self._prepare_for_sending(frames)
 
+    def _goaway_last_stream_id(
+        self, last_stream_id: int | None, graceful: bool,
+    ) -> int:
+        if graceful and last_stream_id is None:
+            if self.state_machine.is_locally_in_graceful_shutdown:
+                assert self._local_graceful_shutdown_last_stream_id is not None
+                return self._local_graceful_shutdown_last_stream_id
+            return self.HIGHEST_ALLOWED_STREAM_ID
+
+        if last_stream_id is None:
+            last_stream_id = self.highest_inbound_stream_id
+
+        if (
+            self.state_machine.is_locally_in_graceful_shutdown
+            and self._local_graceful_shutdown_last_stream_id is not None
+            and last_stream_id > self._local_graceful_shutdown_last_stream_id
+        ):
+            msg = (
+                "A graceful GOAWAY cannot increase last_stream_id"
+                if graceful
+                else "A final GOAWAY cannot increase last_stream_id"
+            )
+            raise ValueError(msg)
+
+        return last_stream_id
+
     def close_connection(self,
                          error_code: ErrorCodes | int = 0,
                          additional_data: bytes | None = None,
-                         last_stream_id: int | None = None) -> None:
+                         last_stream_id: int | None = None,
+                         graceful: bool = False) -> None:
         """
-        Close a connection, emitting a GOAWAY frame.
+        Close a connection, emitting a GOAWAY frame. If ``graceful`` is true,
+        send a GOAWAY with ``NO_ERROR`` and continue processing frames for
+        streams that are already open. Call this method again with
+        ``graceful=False`` to send the final GOAWAY and close the connection.
 
         .. versionchanged:: 2.4.0
            Added ``additional_data`` and ``last_stream_id`` arguments.
+        .. versionchanged:: 4.6.0
+           Added the ``graceful`` argument.
 
         :param error_code: (optional) The error code to send in the GOAWAY
             frame.
@@ -1232,17 +1283,37 @@ class H2Connection:
             a reason for closing the connection. Must be a bytestring.
         :param last_stream_id: (optional) The last stream which was processed
             by the sender. Defaults to ``highest_inbound_stream_id``.
+            When ``graceful=True``, defaults to the highest allowed stream ID
+            on the first call, and to the preceding graceful GOAWAY boundary
+            on subsequent graceful calls.
+        :param graceful: (optional) Begin or continue graceful shutdown rather
+            than immediately closing the connection. Requires ``error_code``
+            to be ``NO_ERROR``. A later call with ``graceful=False`` sends the
+            final GOAWAY; its default boundary is ``highest_inbound_stream_id``.
         :returns: Nothing
         """
         self.config.logger.debug("Close connection")
-        self.state_machine.process_input(ConnectionInputs.SEND_GOAWAY)
 
         # Additional_data must be bytes
         if additional_data is not None:
             assert isinstance(additional_data, bytes)
 
-        if last_stream_id is None:
-            last_stream_id = self.highest_inbound_stream_id
+        if graceful:
+            if error_code != ErrorCodes.NO_ERROR:
+                msg = "Graceful shutdown requires error_code=NO_ERROR"
+                raise ValueError(msg)
+            if (
+                self.state_machine.state is ConnectionState.CLOSED
+                and not self.is_in_graceful_shutdown
+            ):
+                msg = "Cannot initiate graceful shutdown on a closed connection"
+                raise ProtocolError(msg)
+            connection_input = ConnectionInputs.SEND_GRACEFUL_GOAWAY
+        else:
+            connection_input = ConnectionInputs.SEND_GOAWAY
+
+        last_stream_id = self._goaway_last_stream_id(last_stream_id, graceful)
+        self.state_machine.process_input(connection_input)
 
         f = GoAwayFrame(
             stream_id=0,
@@ -1251,6 +1322,10 @@ class H2Connection:
             additional_data=(additional_data or b""),
         )
         self._prepare_for_sending([f])
+        if graceful:
+            self._local_graceful_shutdown_last_stream_id = last_stream_id
+        else:
+            self._local_graceful_shutdown_last_stream_id = None
 
     def update_settings(self, new_settings: dict[SettingCodes | int, int]) -> None:
         """

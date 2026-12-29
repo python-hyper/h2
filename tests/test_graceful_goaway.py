@@ -538,3 +538,145 @@ class TestGracefulGoAwayEdges:
         assert not sm.is_in_graceful_shutdown
         sm.process_input(h2.connection.ConnectionInputs.RECV_GRACEFUL_GOAWAY)
         assert not sm.is_in_graceful_shutdown
+
+
+class TestLocallyInitiatedGracefulShutdown:
+    request_headers = TestGracefulGoAwayClient.request_headers
+    response_headers = TestGracefulGoAwayClient.response_headers
+
+    def client_with_request(
+        self, frame_factory, *, end_stream: bool = True,
+    ) -> h2.connection.H2Connection:
+        return TestGracefulGoAwayClient().client_with_request(
+            frame_factory, end_stream=end_stream,
+        )
+
+    def test_graceful_close_keeps_existing_stream_active(self, frame_factory) -> None:
+        c = self.client_with_request(frame_factory, end_stream=False)
+
+        c.close_connection(graceful=True)
+
+        assert c.is_in_graceful_shutdown
+        assert c.state_machine.state is h2.connection.ConnectionState.CLOSED
+        assert c.data_to_send() == frame_factory.build_goaway_frame(
+            last_stream_id=h2.connection.H2Connection.HIGHEST_ALLOWED_STREAM_ID,
+        ).serialize()
+
+        c.send_data(1, b"request body", end_stream=True)
+        response = frame_factory.build_headers_frame(
+            self.response_headers, flags=["END_STREAM"],
+        )
+        events = c.receive_data(response.serialize())
+        assert [type(e) for e in events] == [
+            h2.events.ResponseReceived, h2.events.StreamEnded,
+        ]
+
+    def test_cannot_start_new_stream_during_local_graceful_shutdown(
+        self, frame_factory,
+    ) -> None:
+        c = self.client_with_request(frame_factory)
+        c.close_connection(graceful=True)
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(h2.exceptions.ProtocolError):
+            c.send_headers(3, self.request_headers, end_stream=True)
+
+        assert c.is_in_graceful_shutdown
+        assert not c.data_to_send()
+
+    def test_final_close_uses_processed_inbound_stream_id(self, frame_factory) -> None:
+        c = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=False),
+        )
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+        c.close_connection(graceful=True)
+        request = frame_factory.build_headers_frame(
+            self.request_headers, stream_id=1, flags=["END_STREAM"],
+        )
+        c.receive_data(request.serialize())
+        c.clear_outbound_data_buffer()
+
+        c.close_connection()
+
+        assert not c.is_in_graceful_shutdown
+        assert c.data_to_send() == frame_factory.build_goaway_frame(
+            last_stream_id=1,
+        ).serialize()
+
+    def test_graceful_goaway_boundaries_cannot_increase(self, frame_factory) -> None:
+        c = self.client_with_request(frame_factory)
+        c.close_connection(graceful=True, last_stream_id=1)
+        c.clear_outbound_data_buffer()
+
+        c.close_connection(graceful=True)
+        assert c.data_to_send() == frame_factory.build_goaway_frame(
+            last_stream_id=1,
+        ).serialize()
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(ValueError, match="cannot increase"):
+            c.close_connection(graceful=True, last_stream_id=3)
+        with pytest.raises(ValueError, match="cannot increase"):
+            c.close_connection(last_stream_id=3)
+
+        assert c.is_in_graceful_shutdown
+        assert not c.data_to_send()
+
+        c.close_connection(graceful=True, last_stream_id=0)
+        assert c.data_to_send() == frame_factory.build_goaway_frame(
+            last_stream_id=0,
+        ).serialize()
+
+        c.clear_outbound_data_buffer()
+        c.close_connection(last_stream_id=0)
+        assert not c.is_in_graceful_shutdown
+
+    def test_nonzero_error_cannot_start_graceful_shutdown(self, frame_factory) -> None:
+        c = self.client_with_request(frame_factory)
+
+        with pytest.raises(ValueError, match="error_code=NO_ERROR"):
+            c.close_connection(
+                error_code=h2.errors.ErrorCodes.INTERNAL_ERROR,
+                graceful=True,
+            )
+
+        assert not c.is_in_graceful_shutdown
+        assert c.state_machine.state is h2.connection.ConnectionState.CLIENT_OPEN
+        assert not c.data_to_send()
+
+    def test_crossed_graceful_goaways_keep_open_stream_active(
+        self, frame_factory,
+    ) -> None:
+        c = self.client_with_request(frame_factory)
+        c.close_connection(graceful=True)
+        c.clear_outbound_data_buffer()
+
+        remote_goaway = frame_factory.build_goaway_frame(last_stream_id=1)
+        response = frame_factory.build_headers_frame(
+            self.response_headers, flags=["END_STREAM"],
+        )
+        events = c.receive_data(remote_goaway.serialize() + response.serialize())
+
+        assert [type(e) for e in events] == [
+            h2.events.ConnectionTerminated,
+            h2.events.ResponseReceived,
+            h2.events.StreamEnded,
+        ]
+        assert c.is_in_graceful_shutdown
+
+        c.close_connection()
+        assert not c.is_in_graceful_shutdown
+
+    def test_graceful_shutdown_can_start_from_closed_connection_only_if_draining(
+        self, frame_factory,
+    ) -> None:
+        c = self.client_with_request(frame_factory)
+        c.close_connection()
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(h2.exceptions.ProtocolError, match="closed connection"):
+            c.close_connection(graceful=True)
+
+        assert not c.is_in_graceful_shutdown
+        assert not c.data_to_send()

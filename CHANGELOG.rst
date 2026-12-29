@@ -15,16 +15,19 @@ dev
 **API Changes (Backward Compatible)**
 
 - Support for Python 3.15 has been added.
-- Support graceful shutdown by the remote peer (RFC 9113, Section 6.8). After
-  a GOAWAY with error code ``NO_ERROR``, the connection enters graceful
-  shutdown: its state is ``CLOSED`` and no new local streams may be opened,
-  but frames for open streams are still processed, PING and SETTINGS frames
-  are still acknowledged, and the outbound data buffer is kept. The client and
-  server rules of the open connection still apply. A further graceful GOAWAY
-  keeps graceful shutdown active; a GOAWAY with an error code, an invalid
-  input or ``close_connection()`` ends it, and a connection that is already
-  closed is never reopened by a later GOAWAY.
-  ``H2Connection.is_in_graceful_shutdown`` reports the state.
+- Support graceful shutdown initiated either by the remote peer or locally
+  (RFC 9113, Section 6.8). After receiving a GOAWAY with error code
+  ``NO_ERROR``, or calling ``close_connection(graceful=True)``, the connection
+  enters graceful shutdown: its state is ``CLOSED`` and no new local streams
+  may be opened, but frames for open streams are still processed, PING and
+  SETTINGS frames are still acknowledged, and the outbound data buffer is
+  kept. A locally initiated graceful shutdown sends a GOAWAY with a high
+  ``last_stream_id`` by default; call ``close_connection()`` again when ready
+  to send the final GOAWAY and close. Subsequent GOAWAY boundaries may not
+  increase. The client and server rules of the open connection still apply.
+  A GOAWAY with an error code or invalid input ends graceful shutdown, and a
+  connection that is already closed is never reopened by a later GOAWAY.
+  ``H2Connection.is_in_graceful_shutdown`` reports either direction.
   ``ConnectionTerminated`` is still fired for every GOAWAY. (#1181, #1199)
 
 **Bugfixes**
