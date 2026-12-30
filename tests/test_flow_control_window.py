@@ -835,6 +835,48 @@ class TestAutomaticFlowControl:
 
         assert not c.data_to_send()
 
+    @pytest.mark.parametrize(("window", "processed"), [
+        (16384, 10000),  # More than half the new window, with room left.
+        (10000, 2048),  # The new window is exactly exhausted.
+        (8192, 10000),  # All data was processed before the window became negative.
+        (8192, 2048),  # Negative window, below the usual half-window threshold.
+    ])
+    def test_shrinking_window_releases_processed_bytes(self, frame_factory, window, processed) -> None:
+        """
+        A SETTINGS ACK can make a pending stream update due without more DATA.
+        """
+        c = self._setup_connection_and_send_headers(frame_factory)
+        c.receive_data(frame_factory.build_data_frame(b"x" * 10000).serialize())
+        c.acknowledge_received_data(processed, stream_id=1)
+        assert c.data_to_send() == b""
+
+        c.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: window})
+        c.clear_outbound_data_buffer()
+        c.receive_data(frame_factory.build_settings_frame({}, ack=True).serialize())
+
+        expected = frame_factory.build_window_update_frame(stream_id=1, increment=processed)
+        assert c.data_to_send() == expected.serialize()
+        assert c.remote_flow_control_window(1) == window - 10000 + processed
+        assert c.inbound_flow_control_window == self.DEFAULT_FLOW_WINDOW - 10000
+
+    @pytest.mark.parametrize(("window", "flags"), [
+        (32768, []),  # Still below the update threshold.
+        (8192, ["END_STREAM"]),  # The peer has finished sending.
+    ])
+    def test_shrinking_window_without_update(self, frame_factory, window, flags) -> None:
+        """
+        A smaller window doesn't unconditionally flush pending updates.
+        """
+        c = self._setup_connection_and_send_headers(frame_factory)
+        data = frame_factory.build_data_frame(b"x" * 10000, flags=flags)
+        c.receive_data(data.serialize())
+        c.acknowledge_received_data(10000, stream_id=1)
+
+        c.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: window})
+        c.clear_outbound_data_buffer()
+        c.receive_data(frame_factory.build_settings_frame({}, ack=True).serialize())
+        assert c.data_to_send() == b""
+
     def test_acknowledging_no_data_does_nothing(self, frame_factory) -> None:
         """
         If a user accidentally acknowledges no data, nothing happens.
