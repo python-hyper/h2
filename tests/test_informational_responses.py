@@ -8,6 +8,7 @@ import pytest
 
 import h2.config
 import h2.connection
+import h2.errors
 import h2.events
 import h2.exceptions
 
@@ -62,6 +63,112 @@ class TestReceivingInformationalResponses:
         assert isinstance(event, h2.events.InformationalResponseReceived)
         assert event.headers == self.example_informational_headers
         assert event.stream_id == 1
+
+    @pytest.mark.parametrize("status", [b"100", b"103"])
+    @pytest.mark.parametrize("clear_streams", [True, False])
+    def test_informational_response_after_send_reset(
+        self, frame_factory, status, clear_streams,
+    ) -> None:
+        """
+        Cancelling a request while a 1xx response is in flight leaves the
+        connection and its header decoder usable on other streams.
+        """
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(
+            config=h2.config.H2Configuration(client_side=False),
+        )
+        client.initiate_connection()
+        client.send_headers(1, self.example_request_headers, end_stream=True)
+        server.initiate_connection()
+        server.receive_data(client.data_to_send())
+        client.receive_data(server.data_to_send())
+
+        shared_header = (b"link", b"</style.css>; rel=preload")
+        server.send_headers(1, [(b":status", status), shared_header])
+        client.reset_stream(1, error_code=h2.errors.ErrorCodes.CANCEL)
+        server.receive_data(client.data_to_send())
+        if clear_streams:
+            _ = client.open_outbound_streams
+
+        events = client.receive_data(server.data_to_send())
+        rst_frame = frame_factory.build_rst_stream_frame(
+            1, h2.errors.ErrorCodes.STREAM_CLOSED,
+        )
+        assert not events
+        assert client.data_to_send() == rst_frame.serialize()
+
+        # The server reuses the HPACK entry from the discarded response.
+        client.send_headers(3, self.example_request_headers, end_stream=True)
+        server.receive_data(client.data_to_send())
+        headers = [(b":status", b"200"), shared_header]
+        server.send_headers(3, headers, end_stream=True)
+        response, ended = client.receive_data(server.data_to_send())
+        assert isinstance(response, h2.events.ResponseReceived)
+        assert response.stream_id == 3
+        assert response.headers == headers
+        assert isinstance(ended, h2.events.StreamEnded)
+
+    @pytest.mark.parametrize("flags", [[], ["PRIORITY"]])
+    @pytest.mark.parametrize("clear_streams", [True, False])
+    def test_informational_response_after_recv_reset(
+        self, frame_factory, flags, clear_streams,
+    ) -> None:
+        """
+        A 1xx response after a remote reset only triggers RST_STREAM,
+        even when the HEADERS frame carries priority information.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        rst_frame = frame_factory.build_rst_stream_frame(1)
+        c.receive_data(rst_frame.serialize())
+        if clear_streams:
+            _ = c.open_inbound_streams
+
+        f = frame_factory.build_headers_frame(
+            self.example_informational_headers, flags=flags,
+        )
+        events = c.receive_data(f.serialize())
+        rst_frame = frame_factory.build_rst_stream_frame(
+            1, h2.errors.ErrorCodes.STREAM_CLOSED,
+        )
+        assert not events
+        assert c.data_to_send() == rst_frame.serialize()
+
+    @pytest.mark.parametrize("send_end_first", [True, False])
+    @pytest.mark.parametrize("clear_streams", [True, False])
+    def test_informational_response_after_end_stream(
+        self, frame_factory, send_end_first, clear_streams,
+    ) -> None:
+        """
+        A 1xx response after both peers have sent END_STREAM is a connection
+        error of type STREAM_CLOSED, whichever peer ended the stream last.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers, end_stream=send_end_first)
+        f = frame_factory.build_headers_frame(
+            self.example_response_headers, flags=["END_STREAM"],
+        )
+        c.receive_data(f.serialize())
+        if not send_end_first:
+            c.end_stream(1)
+        if clear_streams:
+            _ = c.open_outbound_streams
+        c.clear_outbound_data_buffer()
+
+        f = frame_factory.build_headers_frame(self.example_informational_headers)
+        with pytest.raises(h2.exceptions.StreamClosedError) as e:
+            c.receive_data(f.serialize())
+        assert e.value.stream_id == 1
+
+        f = frame_factory.build_goaway_frame(
+            last_stream_id=0,
+            error_code=h2.errors.ErrorCodes.STREAM_CLOSED,
+        )
+        assert c.data_to_send() == f.serialize()
 
     @pytest.mark.parametrize("end_stream", [True, False])
     def test_receiving_multiple_header_blocks(self, frame_factory, end_stream) -> None:
