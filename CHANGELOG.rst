@@ -29,6 +29,10 @@ dev
 
 **Bugfixes**
 
+- Settings replaced in ``H2Connection.local_settings`` before ``initiate_connection()``
+  are now applied to the connection instead of only being announced: a larger
+  ``MAX_FRAME_SIZE``, ``HEADER_TABLE_SIZE`` or ``MAX_HEADER_LIST_SIZE`` now bounds
+  what is accepted, and a smaller ``MAX_HEADER_LIST_SIZE`` is enforced. (#1405)
 - Core frames not permitted in a reserved stream's state are now treated as
   connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
 - Clients now reject HEADERS frames on idle server-initiated streams that

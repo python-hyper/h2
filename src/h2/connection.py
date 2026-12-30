@@ -628,6 +628,18 @@ class H2Connection:
         Must be called for both clients and servers.
         """
         self.config.logger.debug("Initializing connection")
+        # The user may have replaced local_settings since __init__, and the
+        # values we announce are now in effect. Apply the ones that bound what
+        # we accept before any frame can arrive.
+        self.max_inbound_frame_size = self.local_settings.max_frame_size
+        self.decoder.max_allowed_table_size = max(
+            self.decoder.max_allowed_table_size,
+            self.local_settings.header_table_size,
+        )
+        if self.local_settings.max_header_list_size is not None:
+            self.decoder.max_header_list_size = (
+                self.local_settings.max_header_list_size
+            )
         self.state_machine.process_input(ConnectionInputs.SEND_SETTINGS)
         if self.config.client_side:
             preamble = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
