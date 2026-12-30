@@ -122,10 +122,13 @@ class WindowManager:
         max_increment = (self.max_window_size - self.current_window_size)
         increment = 0
 
+        # Reducing SETTINGS_INITIAL_WINDOW_SIZE can leave a stream with a
+        # negative window, which blocks the peer just like zero.
+        #
         # Note that, even though we may increment less than _bytes_processed,
         # we still want to set it to zero whenever we emit an increment. This
         # is because we'll always increment up to the maximum we can.
-        if ((self.current_window_size == 0) and (
+        if ((self.current_window_size <= 0) and (
                 self._bytes_processed > min(1024, self.max_window_size // 4))) or self._bytes_processed >= (self.max_window_size // 2):
             increment = min(self._bytes_processed, max_increment)
             self._bytes_processed = 0

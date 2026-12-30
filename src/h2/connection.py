@@ -1638,6 +1638,10 @@ class H2Connection:
 
         for stream in self.streams.values():
             stream._inbound_flow_control_change_from_settings(delta)
+            # A smaller window can make a pending update due. If the peer
+            # is blocked it cannot send more DATA to trigger another check.
+            if delta < 0 and stream.state_machine.state in (StreamState.OPEN, StreamState.HALF_CLOSED_LOCAL):
+                self._prepare_for_sending(stream.acknowledge_received_data(0))
 
     def receive_data(self, data: Buffer) -> list[Event]:
         """
