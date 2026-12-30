@@ -8,8 +8,10 @@ import pytest
 
 import h2.config
 import h2.connection
+import h2.errors
 import h2.events
 import h2.exceptions
+import h2.stream
 
 
 class TestReceivingInformationalResponses:
@@ -469,3 +471,164 @@ class TestSendingInformationalResponses:
                 stream_id=1,
                 headers=hdrs,
             )
+
+
+class TestPushedInformationalResponses:
+    """
+    Pushed responses can start with informational headers (RFC 9113 §8.4.2).
+    """
+
+    example_request_headers = [
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/"),
+    ]
+    early_hints = [(b":status", b"103")]
+    example_response_headers = [(b":status", b"200")]
+    server_config = h2.config.H2Configuration(client_side=False)
+
+    def _push_stream(self) -> tuple[h2.connection.H2Connection, h2.connection.H2Connection]:
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(config=self.server_config)
+        client.initiate_connection()
+        client.send_headers(1, self.example_request_headers, end_stream=True)
+        server.initiate_connection()
+        server.receive_data(client.data_to_send())
+        server.push_stream(1, 2, self.example_request_headers)
+        return client, server
+
+    def _receive_push(self, frame_factory) -> h2.connection.H2Connection:
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers, end_stream=True)
+        c.clear_outbound_data_buffer()
+        promise = frame_factory.build_push_promise_frame(
+            stream_id=1, promised_stream_id=2, headers=self.example_request_headers,
+        )
+        c.receive_data(promise.serialize())
+        return c
+
+    def test_pushed_response_round_trip(self) -> None:
+        """The promise, early hints and final response can arrive together."""
+        client, server = self._push_stream()
+        server.send_headers(2, [(":status", "103")])
+        server.send_headers(2, [(":status", "200")], end_stream=True)
+
+        events = client.receive_data(server.data_to_send())
+        assert [type(event) for event in events] == [
+            h2.events.RemoteSettingsChanged,
+            h2.events.SettingsAcknowledged,
+            h2.events.PushedStreamReceived,
+            h2.events.InformationalResponseReceived,
+            h2.events.ResponseReceived,
+            h2.events.StreamEnded,
+        ]
+        assert events[2].pushed_stream_id == 2
+        assert events[3].headers == self.early_hints
+        assert events[4].headers == self.example_response_headers
+        assert events[4].stream_ended is events[5]
+        assert all(event.stream_id == 2 for event in events[3:])
+        assert server.open_outbound_streams == client.open_inbound_streams == 0
+
+    def test_sending_multiple_informational_responses(self, frame_factory) -> None:
+        """The first informational response opens the promised stream."""
+        client, server = self._push_stream()
+        client.receive_data(server.data_to_send())
+        assert server.streams[2].state_machine.state == h2.stream.StreamState.RESERVED_LOCAL
+        assert server.open_outbound_streams == 0
+
+        for headers in (self.early_hints, [(b":status", b"100")]):
+            server.send_headers(2, headers)
+            assert server.streams[2].state_machine.state == h2.stream.StreamState.HALF_CLOSED_REMOTE
+            assert server.open_outbound_streams == 1
+            expected = frame_factory.build_headers_frame(headers, stream_id=2)
+            data = server.data_to_send()
+            assert data == expected.serialize()
+            client.receive_data(data)
+
+        trailers = [(b"trailer", b"you-bet")]
+        server.send_headers(2, self.example_response_headers)
+        server.send_data(2, b"data")
+        server.send_headers(2, trailers, end_stream=True)
+
+        events = client.receive_data(server.data_to_send())
+        assert [type(event) for event in events] == [
+            h2.events.ResponseReceived,
+            h2.events.DataReceived,
+            h2.events.TrailersReceived,
+            h2.events.StreamEnded,
+        ]
+        assert all(event.stream_id == 2 for event in events)
+        assert events[0].headers == self.example_response_headers
+        assert events[1].data == b"data"
+        assert events[2].headers == trailers
+        assert events[2].stream_ended is events[3]
+        assert server.open_outbound_streams == client.open_inbound_streams == 0
+
+    def test_receiving_multiple_informational_responses(self, frame_factory) -> None:
+        """Each interim response fires an event on the same pushed stream."""
+        c = self._receive_push(frame_factory)
+        assert c.streams[2].state_machine.state == h2.stream.StreamState.RESERVED_REMOTE
+        assert c.open_inbound_streams == 0
+
+        for headers in (self.early_hints, [(b":status", b"100")]):
+            f = frame_factory.build_headers_frame(headers, stream_id=2)
+            events = c.receive_data(f.serialize())
+            assert c.streams[2].state_machine.state == h2.stream.StreamState.HALF_CLOSED_LOCAL
+            assert c.open_inbound_streams == 1
+            assert len(events) == 1
+            assert isinstance(events[0], h2.events.InformationalResponseReceived)
+            assert events[0].headers == headers
+            assert events[0].stream_id == 2
+
+        assert c.data_to_send() == b""
+
+    def test_send_informational_response_with_end_stream(self) -> None:
+        _, server = self._push_stream()
+        with pytest.raises(h2.exceptions.ProtocolError, match="Cannot set END_STREAM"):
+            server.send_headers(2, self.early_hints, end_stream=True)
+
+    def test_send_informational_response_after_final_response(self) -> None:
+        _, server = self._push_stream()
+        server.send_headers(2, self.example_response_headers)
+        with pytest.raises(h2.exceptions.ProtocolError, match="after final response"):
+            server.send_headers(2, self.early_hints)
+
+    def test_receive_informational_response_with_end_stream(self, frame_factory) -> None:
+        c = self._receive_push(frame_factory)
+        f = frame_factory.build_headers_frame(self.early_hints, stream_id=2, flags=["END_STREAM"])
+        with pytest.raises(h2.exceptions.ProtocolError, match="Cannot set END_STREAM"):
+            c.receive_data(f.serialize())
+
+        expected = frame_factory.build_goaway_frame(
+            last_stream_id=2, error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == expected.serialize()
+
+    def test_receive_informational_response_after_final_response(self, frame_factory) -> None:
+        c = self._receive_push(frame_factory)
+        final = frame_factory.build_headers_frame(self.example_response_headers, stream_id=2)
+        c.receive_data(final.serialize())
+        f = frame_factory.build_headers_frame(self.early_hints, stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError, match="after final response"):
+            c.receive_data(f.serialize())
+
+        expected = frame_factory.build_goaway_frame(
+            last_stream_id=2, error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == expected.serialize()
+
+    def test_receive_data_before_final_response(self, frame_factory) -> None:
+        c = self._receive_push(frame_factory)
+        f = frame_factory.build_headers_frame(self.early_hints, stream_id=2)
+        c.receive_data(f.serialize())
+
+        data = frame_factory.build_data_frame(b"data", stream_id=2)
+        with pytest.raises(h2.exceptions.ProtocolError, match="cannot receive data before headers"):
+            c.receive_data(data.serialize())
+
+        expected = frame_factory.build_goaway_frame(
+            last_stream_id=2, error_code=h2.errors.ErrorCodes.PROTOCOL_ERROR,
+        )
+        assert c.data_to_send() == expected.serialize()

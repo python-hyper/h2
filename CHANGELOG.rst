@@ -67,6 +67,7 @@ dev
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
 - Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
 - An empty DATA frame received while the inbound flow control window is negative no longer raises ``FlowControlError``.
+- Sending or receiving informational (1xx) responses on pushed streams no longer raises ``ProtocolError``. (#1406)
 
 4.4.1 (2026-08-03)
 ------------------
