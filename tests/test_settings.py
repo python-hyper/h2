@@ -263,6 +263,10 @@ class TestSettings:
         assert s[h2.settings.SettingCodes.MAX_HEADER_LIST_SIZE] == 2**16
         assert s[h2.settings.SettingCodes.ENABLE_CONNECT_PROTOCOL] == 1
 
+        with pytest.raises(h2.exceptions.InvalidSettingsValueError) as e:
+            # after previously setting SETTINGS_ENABLE_CONNECT_PROTOCOL to 1
+            s.enable_connect_protocol = 0
+
     @given(integers())
     def test_cannot_set_invalid_values_for_enable_push(self, val) -> None:
         """

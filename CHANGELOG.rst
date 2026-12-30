@@ -50,6 +50,7 @@ dev
   raise ``ProtocolError`` instead of being accepted via a ``Host`` header or an empty/portless ``:authority``.
 - ``:authority`` and ``Host`` headers that differ only in case are no longer rejected as mismatched.
 - Server connections limit concurrent inbound CONNECT request streams to 10 by default.
+- Downgrading ENABLE_CONNECT_PROTOCOL setting from a previously set 1 to 0 is now denied as per RFC 8441 section 3.
   Configure ``max_concurrent_connect_streams`` to change the limit; exceeding it raises ``DenialOfServiceError`` (RFC 9113, Section 10.5.3).
 - ``H2Connection.send_headers`` now raises ``ProtocolError`` when a server tries to open a new stream by
   sending a HEADERS frame. Previously the stream was created regardless of connection side.
@@ -65,6 +66,7 @@ dev
   ``OriginFrame`` and ``PriorityUpdateFrame`` introduced in ``hyperframe`` 6.2)
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
 - Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
+- An empty DATA frame received while the inbound flow control window is negative no longer raises ``FlowControlError``.
 - Performance improvement: ``data_to_send(amount)`` removes the returned bytes in place from the outbound buffer.
 
 4.4.1 (2026-08-03)

@@ -146,7 +146,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
         }
         if initial_values is not None:
             for key, value in initial_values.items():
-                invalid = _validate_setting(key, value)
+                invalid = self._validate_setting(key, value)
                 if invalid:
                     msg = f"Setting {key} has invalid value {value}"
                     raise InvalidSettingsValueError(
@@ -276,7 +276,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
         return val
 
     def __setitem__(self, key: SettingCodes | int, value: int) -> None:
-        invalid = _validate_setting(key, value)
+        invalid = self._validate_setting(key, value)
         if invalid:
             msg = f"Setting {key} has invalid value {value}"
             raise InvalidSettingsValueError(
@@ -300,7 +300,7 @@ class Settings(MutableMapping[SettingCodes | int, int]):
         Servers may advertise ``ENABLE_PUSH`` only as ``0`` in received
         SETTINGS frames.
         """
-        invalid = _validate_setting(setting, value, client=self._client)
+        invalid = self._validate_setting(setting, value, client=self._client)
 
         if invalid != ErrorCodes.NO_ERROR:
             msg = f"Setting {setting} has invalid value {value}"
@@ -308,6 +308,47 @@ class Settings(MutableMapping[SettingCodes | int, int]):
                 msg,
                 error_code=invalid,
             )
+
+    def _validate_setting(  # noqa: C901, PLR0911
+        self,
+        setting: SettingCodes | int,
+        value: int,
+        *,
+        client: bool | None = None,
+    ) -> ErrorCodes:
+        """
+        Confirms that a specific setting has a well-formed value. If the setting is
+        invalid, returns an error code. Otherwise, returns 0 (NO_ERROR).
+
+        If ``client`` is set, the setting originated from a peer with that role.
+        """
+        old_value = self.get(setting, None)
+
+        if setting == SettingCodes.ENABLE_PUSH:
+            # RFC 9113 section 6.5.2: "A client MUST treat receipt of a
+            # SETTINGS frame with SETTINGS_ENABLE_PUSH set to 1 as a connection
+            # error (Section 5.4.1) of type PROTOCOL_ERROR."
+            if value not in (0, 1) or (client is False and value != 0):
+                return ErrorCodes.PROTOCOL_ERROR
+        elif setting == SettingCodes.INITIAL_WINDOW_SIZE:
+            if not 0 <= value <= 2147483647:  # 2^31 - 1
+                return ErrorCodes.FLOW_CONTROL_ERROR
+        elif setting == SettingCodes.MAX_FRAME_SIZE:
+            if not 16384 <= value <= 16777215:  # 2^14 and 2^24 - 1
+                return ErrorCodes.PROTOCOL_ERROR
+        elif setting == SettingCodes.MAX_HEADER_LIST_SIZE:
+            if value < 0:
+                return ErrorCodes.PROTOCOL_ERROR
+        elif setting == SettingCodes.ENABLE_CONNECT_PROTOCOL:
+            if value not in (0, 1):
+                return ErrorCodes.PROTOCOL_ERROR
+            if old_value == 1 and value == 0:
+                # RFC 8441 section 3: "A sender MUST NOT send a
+                # SETTINGS_ENABLE_CONNECT_PROTOCOL parameter with the value of 0
+                # after previously sending a value of 1."
+                return ErrorCodes.PROTOCOL_ERROR
+
+        return ErrorCodes.NO_ERROR
 
     def __delitem__(self, key: SettingCodes | int) -> None:
         del self._settings[key]
@@ -331,36 +372,3 @@ class Settings(MutableMapping[SettingCodes | int, int]):
     # be explicit that Settings is not providing a hash implementation
     # see https://docs.python.org/3/reference/datamodel.html#object.__hash__
     __hash__ = MutableMapping.__hash__
-
-
-def _validate_setting(
-    setting: SettingCodes | int,
-    value: int,
-    *,
-    client: bool | None = None,
-) -> ErrorCodes:
-    """
-    Confirms that a specific setting has a well-formed value. If the setting is
-    invalid, returns an error code. Otherwise, returns 0 (NO_ERROR).
-
-    If ``client`` is set, the setting originated from a peer with that role.
-    """
-    if setting == SettingCodes.ENABLE_PUSH:
-        # RFC 9113 section 6.5.2: "A client MUST treat receipt of a
-        # SETTINGS frame with SETTINGS_ENABLE_PUSH set to 1 as a connection
-        # error (Section 5.4.1) of type PROTOCOL_ERROR."
-        if value not in (0, 1) or (client is False and value != 0):
-            return ErrorCodes.PROTOCOL_ERROR
-    elif setting == SettingCodes.INITIAL_WINDOW_SIZE:
-        if not 0 <= value <= 2147483647:  # 2^31 - 1
-            return ErrorCodes.FLOW_CONTROL_ERROR
-    elif setting == SettingCodes.MAX_FRAME_SIZE:
-        if not 16384 <= value <= 16777215:  # 2^14 and 2^24 - 1
-            return ErrorCodes.PROTOCOL_ERROR
-    elif setting == SettingCodes.MAX_HEADER_LIST_SIZE:
-        if value < 0:
-            return ErrorCodes.PROTOCOL_ERROR
-    elif setting == SettingCodes.ENABLE_CONNECT_PROTOCOL and value not in (0, 1):
-        return ErrorCodes.PROTOCOL_ERROR
-
-    return ErrorCodes.NO_ERROR
