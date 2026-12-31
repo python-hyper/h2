@@ -1678,6 +1678,111 @@ class TestBasicServer:
         )
         assert c.data_to_send() == expected_frame.serialize()
 
+    def test_initial_settings_applied_on_acknowledgement(self, frame_factory) -> None:
+        """
+        Settings advertised in the first SETTINGS frame take effect once the
+        peer acknowledges that frame.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.local_settings = h2.settings.Settings(
+            client=False,
+            initial_values={
+                h2.settings.SettingCodes.MAX_FRAME_SIZE: 32768,
+                h2.settings.SettingCodes.HEADER_TABLE_SIZE: 128,
+                h2.settings.SettingCodes.MAX_HEADER_LIST_SIZE: 128,
+                h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 1000,
+            },
+        )
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+
+        assert c.max_inbound_frame_size == 16384
+        assert c.decoder.max_allowed_table_size == 4096
+        assert c.decoder.max_header_list_size == 65536
+
+        ack = frame_factory.build_settings_frame({}, ack=True).serialize()
+        events = c.receive_data(ack)
+        assert events[0].changed_settings == {}
+        assert c.max_inbound_frame_size == 32768
+        assert c.decoder.max_allowed_table_size == 128
+        assert c.decoder.max_header_list_size == 128
+
+        c.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 2000})
+        events = c.receive_data(ack)
+        assert events[0].changed_settings[h2.settings.SettingCodes.INITIAL_WINDOW_SIZE].new_value == 2000
+
+    def test_initial_max_frame_size_applies_to_following_frame(
+        self,
+        frame_factory,
+    ) -> None:
+        """
+        A larger initial MAX_FRAME_SIZE takes effect for frames that follow
+        the acknowledgement in the same receive_data() call.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.local_settings = h2.settings.Settings(
+            client=False,
+            initial_values={h2.settings.SettingCodes.MAX_FRAME_SIZE: 32768},
+        )
+        c.initiate_connection()
+        c.receive_data(frame_factory.preamble())
+        c.clear_outbound_data_buffer()
+
+        headers = frame_factory.build_headers_frame(
+            stream_id=1,
+            headers=self.example_request_headers,
+        )
+        data = frame_factory.build_data_frame(data=b"a" * 20000)
+        ack = frame_factory.build_settings_frame({}, ack=True)
+        events = c.receive_data(
+            ack.serialize() + headers.serialize() + data.serialize(),
+        )
+        assert any(isinstance(event, h2.events.DataReceived) for event in events)
+
+    def test_initial_max_concurrent_streams_not_enforced_before_acknowledgement(
+        self,
+        frame_factory,
+    ) -> None:
+        """
+        The peer may open streams before it has acknowledged our initial
+        SETTINGS frame, so the limit is not enforced until the ACK arrives.
+        """
+        server = h2.connection.H2Connection(config=self.server_config)
+        server.initiate_connection()
+        server.receive_data(frame_factory.preamble())
+        server.clear_outbound_data_buffer()
+
+        headers = [
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/"),
+        ]
+        data = b"".join(
+            frame_factory.build_headers_frame(
+                stream_id=2 * index + 1,
+                headers=headers,
+            ).serialize()
+            for index in range(101)
+        )
+        events = server.receive_data(data)
+        assert len(events) == 101
+        assert all(isinstance(event, h2.events.RequestReceived) for event in events)
+
+        ack = frame_factory.build_settings_frame({}, ack=True).serialize()
+        ack_events = server.receive_data(ack)
+        assert len(ack_events) == 1
+        assert isinstance(ack_events[0], h2.events.SettingsAcknowledged)
+        assert ack_events[0].changed_settings == {}
+
+        with pytest.raises(h2.exceptions.TooManyStreamsError):
+            server.receive_data(
+                frame_factory.build_headers_frame(
+                    stream_id=203,
+                    headers=headers,
+                ).serialize(),
+            )
+
     def test_cannot_receive_new_streams_over_limit(self, frame_factory) -> None:
         """
         When the number of inbound streams exceeds our MAX_CONCURRENT_STREAMS

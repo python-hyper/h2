@@ -115,6 +115,34 @@ class TestFlowControl:
         c._get_stream_by_id(1).outbound_flow_control_window = -100
         c.send_data(1, b"", end_stream=True)
 
+    def test_initial_window_size_not_enforced_before_acknowledgement(self) -> None:
+        """
+        A smaller initial window is not enforced before the peer acknowledges
+        the SETTINGS frame that advertises it (RFC 9113 section 6.5.3).
+        """
+        client = h2.connection.H2Connection()
+        server = h2.connection.H2Connection(config=self.server_config)
+        server.local_settings = h2.settings.Settings(
+            client=False,
+            initial_values={h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 1000},
+        )
+        client.initiate_connection()
+        server.initiate_connection()
+        client.send_headers(1, self.example_request_headers)
+        client.send_data(1, b"a" * 2000)
+
+        events = server.receive_data(client.data_to_send())
+        assert any(isinstance(event, h2.events.DataReceived) for event in events)
+        assert server.remote_flow_control_window(1) == self.DEFAULT_FLOW_WINDOW - 2000
+
+        client.receive_data(server.data_to_send())
+        server.receive_data(client.data_to_send())
+        assert server.remote_flow_control_window(1) == -1000
+
+        client.send_headers(3, self.example_request_headers)
+        server.receive_data(client.data_to_send())
+        assert server.remote_flow_control_window(3) == 1000
+
     def test_can_receive_zero_bytes_when_window_negative(self) -> None:
         """
         An empty END_STREAM DATA frame is accepted after our SETTINGS have made

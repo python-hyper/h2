@@ -411,6 +411,11 @@ class H2Connection:
     # The initial default value of SETTINGS_MAX_HEADER_LIST_SIZE.
     DEFAULT_MAX_HEADER_LIST_SIZE = 2**16
 
+    # The RFC 9113 default values for settings that affect inbound frames.
+    DEFAULT_INITIAL_WINDOW_SIZE = 2**16 - 1
+    DEFAULT_MAX_FRAME_SIZE = 2**14
+    DEFAULT_HEADER_TABLE_SIZE = 4096
+
     # Keep in memory limited amount of results for streams closes
     MAX_CLOSED_STREAMS = 2**16
 
@@ -453,6 +458,11 @@ class H2Connection:
             },
         )
         self.remote_settings = Settings(client=not self.config.client_side)
+        # The peer can only rely on the settings in the first SETTINGS frame
+        # after it acknowledges them (RFC 9113 section 6.5.3). Keep a snapshot
+        # of what was advertised so we can apply it on that acknowledgement.
+        self._initial_local_settings: dict[SettingCodes | int, int] = dict(self.local_settings)
+        self._initial_local_settings_acked = False
 
         # The current value of the connection flow control windows on the
         # connection.
@@ -603,10 +613,15 @@ class H2Connection:
             msg = "Invalid stream ID for peer."
             raise ProtocolError(msg)
 
+        inbound_window_size = (
+            self.local_settings.initial_window_size
+            if self._initial_local_settings_acked
+            else self.DEFAULT_INITIAL_WINDOW_SIZE
+        )
         s = H2Stream(
             stream_id,
             config=self.config,
-            inbound_window_size=self.local_settings.initial_window_size,
+            inbound_window_size=inbound_window_size,
             outbound_window_size=self.remote_settings.initial_window_size,
             max_outbound_frame_size=self.max_outbound_frame_size,
         )
@@ -629,6 +644,7 @@ class H2Connection:
         """
         self.config.logger.debug("Initializing connection")
         self.state_machine.process_input(ConnectionInputs.SEND_SETTINGS)
+        self._initial_local_settings = dict(self.local_settings)
         if self.config.client_side:
             preamble = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
         else:
@@ -1263,6 +1279,7 @@ class H2Connection:
             "Update connection settings to %s", new_settings,
         )
         self.state_machine.process_input(ConnectionInputs.SEND_SETTINGS)
+        self._initial_local_settings = dict(self.local_settings)
         self.local_settings.update(new_settings)
         s = SettingsFrame(0)
         s.settings = new_settings
@@ -1800,7 +1817,11 @@ class H2Connection:
                     "without PUSH_PROMISE"
                 )
                 raise ProtocolError(msg)
-            max_open_streams = self.local_settings.max_concurrent_streams
+            max_open_streams = (
+                self.local_settings.max_concurrent_streams
+                if self._initial_local_settings_acked
+                else 2**32 + 1
+            )
             value = self.open_inbound_streams # take a copy due to the property accessor having side affects
             if (value + 1) > max_open_streams:
                 msg = f"Max inbound streams is {max_open_streams}, {value} open"
@@ -1867,7 +1888,7 @@ class H2Connection:
         """
         Receive a push-promise frame on the connection.
         """
-        if not self.local_settings.enable_push:
+        if self._initial_local_settings_acked and not self.local_settings.enable_push:
             msg = "Received pushed stream"
             raise ProtocolError(msg)
 
@@ -2247,6 +2268,10 @@ class H2Connection:
         """
         changes = self.local_settings.acknowledge()
 
+        if not self._initial_local_settings_acked:
+            self._initial_local_settings_acked = True
+            self._apply_initial_local_settings(self._initial_local_settings)
+
         if SettingCodes.INITIAL_WINDOW_SIZE in changes:
             setting = changes[SettingCodes.INITIAL_WINDOW_SIZE]
             self._inbound_flow_control_change_from_settings(
@@ -2261,6 +2286,7 @@ class H2Connection:
         if SettingCodes.MAX_FRAME_SIZE in changes:
             setting = changes[SettingCodes.MAX_FRAME_SIZE]
             self.max_inbound_frame_size = setting.new_value
+            self.incoming_buffer.max_frame_size = setting.new_value
 
         if SettingCodes.HEADER_TABLE_SIZE in changes:
             setting = changes[SettingCodes.HEADER_TABLE_SIZE]
@@ -2269,6 +2295,44 @@ class H2Connection:
             self.decoder.max_allowed_table_size = setting.new_value
 
         return changes
+
+    def _apply_initial_local_settings(
+        self,
+        settings: dict[SettingCodes | int, int],
+    ) -> None:
+        """
+        Apply the settings advertised in the first SETTINGS frame now that
+        the peer has acknowledged them.
+        """
+        initial_window_size = settings.get(
+            SettingCodes.INITIAL_WINDOW_SIZE,
+            self.DEFAULT_INITIAL_WINDOW_SIZE,
+        )
+        if initial_window_size != self.DEFAULT_INITIAL_WINDOW_SIZE:
+            self._inbound_flow_control_change_from_settings(
+                self.DEFAULT_INITIAL_WINDOW_SIZE,
+                initial_window_size,
+            )
+
+        max_frame_size = settings.get(
+            SettingCodes.MAX_FRAME_SIZE,
+            self.DEFAULT_MAX_FRAME_SIZE,
+        )
+        if max_frame_size != self.DEFAULT_MAX_FRAME_SIZE:
+            self.max_inbound_frame_size = max_frame_size
+            self.incoming_buffer.max_frame_size = max_frame_size
+
+        header_table_size = settings.get(
+            SettingCodes.HEADER_TABLE_SIZE,
+            self.DEFAULT_HEADER_TABLE_SIZE,
+        )
+        if header_table_size != self.DEFAULT_HEADER_TABLE_SIZE:
+            self.decoder.max_allowed_table_size = header_table_size
+
+        if SettingCodes.MAX_HEADER_LIST_SIZE in settings:
+            self.decoder.max_header_list_size = settings[
+                SettingCodes.MAX_HEADER_LIST_SIZE
+            ]
 
     def _stream_id_is_outbound(self, stream_id: int) -> bool:
         """

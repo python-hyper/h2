@@ -29,6 +29,8 @@ dev
 
 **Bugfixes**
 
+- Settings advertised in the first SETTINGS frame are no longer enforced until
+  the peer acknowledges that frame (RFC 9113, section 6.5.3). (#1407)
 - Core frames not permitted in a reserved stream's state are now treated as
   connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
 - Clients now reject HEADERS frames on idle server-initiated streams that
