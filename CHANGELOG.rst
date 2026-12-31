@@ -67,6 +67,8 @@ dev
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
 - Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
 - An empty DATA frame received while the inbound flow control window is negative no longer raises ``FlowControlError``.
+- ``H2Connection.send_data()`` with empty data now raises ``NoSuchStreamError`` or ``StreamClosedError`` for a stream that
+  does not exist or is already closed, instead of a generic ``KeyError``.
 
 4.4.1 (2026-08-03)
 ------------------
