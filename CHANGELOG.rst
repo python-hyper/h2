@@ -29,6 +29,8 @@ dev
 
 **Bugfixes**
 
+- Reject invalid HEADERS priority options before changing stream or header
+  compression state.
 - Core frames not permitted in a reserved stream's state are now treated as
   connection errors of type ``PROTOCOL_ERROR`` (RFC 9113, section 5.1).
 - Clients now reject HEADERS frames on idle server-initiated streams that
