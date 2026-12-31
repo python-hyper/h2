@@ -249,6 +249,36 @@ class TestClosedStreams:
         events = c.receive_data(window_update_frame.serialize())
         assert not events
 
+    @pytest.mark.parametrize("data", [b"", b"some data"])
+    def test_send_data_on_reset_stream_after_cleanup(self, frame_factory, data) -> None:
+        """
+        Sending data on a stream the remote peer has reset raises
+        StreamClosedError, even once the stream has been cleaned up because
+        another one was opened.
+        """
+        c = h2.connection.H2Connection(config=self.server_config)
+        c.receive_data(frame_factory.preamble())
+        c.initiate_connection()
+
+        headers = frame_factory.build_headers_frame(
+            self.example_request_headers, flags=["END_STREAM"], stream_id=1,
+        )
+        reset = frame_factory.build_rst_stream_frame(stream_id=1)
+        next_headers = frame_factory.build_headers_frame(
+            self.example_request_headers, flags=["END_STREAM"], stream_id=3,
+        )
+        c.receive_data(headers.serialize())
+        c.send_headers(1, self.example_response_headers)
+        c.receive_data(reset.serialize() + next_headers.serialize())
+        c.clear_outbound_data_buffer()
+        assert 1 not in c.streams
+
+        with pytest.raises(h2.exceptions.StreamClosedError) as e:
+            c.send_data(1, data, end_stream=True)
+
+        assert e.value.stream_id == 1
+        assert not c.data_to_send()
+
 
 class TestStreamsClosedByEndStream:
     example_request_headers = [

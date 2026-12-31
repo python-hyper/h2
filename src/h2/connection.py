@@ -1030,7 +1030,7 @@ class H2Connection:
             raise FrameTooLargeError(msg)
 
         self.state_machine.process_input(ConnectionInputs.SEND_DATA)
-        frames = self.streams[stream_id].send_data(
+        frames = self._get_stream_by_id(stream_id).send_data(
             data, end_stream, pad_length=pad_length,
         )
 

@@ -385,6 +385,24 @@ class TestBasicClient:
         assert not events
         assert c.data_to_send() == f.serialize()
 
+    @pytest.mark.parametrize("end_stream", [True, False])
+    def test_send_empty_data_on_nonexistent_stream(self, end_stream) -> None:
+        """
+        Sending empty data on a stream that was never opened raises
+        NoSuchStreamError, like sending non-empty data does.
+        """
+        c = h2.connection.H2Connection()
+        c.initiate_connection()
+        c.send_headers(1, self.example_request_headers)
+        c.clear_outbound_data_buffer()
+
+        with pytest.raises(h2.exceptions.NoSuchStreamError) as e:
+            c.send_data(43, b"", end_stream=end_stream)
+
+        assert e.value.stream_id == 43
+        assert not isinstance(e.value, h2.exceptions.StreamClosedError)
+        assert not c.data_to_send()
+
     def test_end_stream_exceptions(self, frame_factory) -> None:
         c = h2.connection.H2Connection()
         c.initiate_connection()
