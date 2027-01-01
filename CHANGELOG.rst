@@ -71,6 +71,7 @@ dev
   to ``UnknownFrameReceived`` instead of raising ``KeyError``.
 - Unknown Settings are now ignored instead of bloating up memory. Thanks to Holden Han and F1Security Team HLML (@HLMLSAMDO) for the report.
 - An empty DATA frame received while the inbound flow control window is negative no longer raises ``FlowControlError``.
+- Performance improvement: ``data_to_send(amount)`` removes the returned bytes in place from the outbound buffer.
 
 4.4.1 (2026-08-03)
 ------------------
